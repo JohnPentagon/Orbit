@@ -264,7 +264,15 @@ public sealed class TransferVendor(
     {
         var multipart = new MultipartFormDataContent();
         var file = new ByteArrayContent(bytes);
-        file.Headers.ContentType = new("application/octet-stream");
+        file.Headers.ContentType = new(
+            Path.GetExtension(name).ToLowerInvariant() switch
+            {
+                ".pdf" => "application/pdf",
+                ".dwg" => "image/vnd.dwg",
+                ".dxf" => "image/vnd.dxf",
+                _ => "application/octet-stream",
+            }
+        );
         multipart.Add(file, "file", FileName(name));
         multipart.Add(
             new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -391,6 +399,8 @@ public sealed class TransferVendor(
             throw new ApiException(502, "Destination read-back returned a different artefact.");
         foreach (var m in row["payload"]!["metadata"]!.AsArray())
         {
+            if ((row["routing_keys"] as JsonArray ?? new()).Any(k => k!.ToString() == m.S("name")))
+                continue;
             var expected = m!["value"]!.AsArray().Select(v => v!.ToString()).Order().ToArray();
             var actual = (doc["metadata"] as JsonArray ?? new())
                 .Where(v => v.S("key_name") == m.S("name"))
@@ -403,6 +413,32 @@ public sealed class TransferVendor(
                     "File uploaded, but destination metadata differs from the preview. Inspect the bucket upload rules."
                 );
         }
+        foreach (var expected in row["identity"] as JsonObject ?? new())
+            if (
+                !string.Equals(
+                    doc.S(expected.Key),
+                    expected.Value?.ToString(),
+                    StringComparison.Ordinal
+                )
+            )
+                throw new ApiException(
+                    409,
+                    "File uploaded, but destination document "
+                        + expected.Key
+                        + " differs from the reviewed routing value."
+                );
+        if (
+            row.S("workflow").Length > 0
+            && !string.Equals(
+                doc["workflow"].S("name"),
+                row.S("workflow"),
+                StringComparison.Ordinal
+            )
+        )
+            throw new ApiException(
+                409,
+                "File uploaded, but destination workflow differs from the reviewed selection. Inspect the bucket's WORKFLOW upload rule."
+            );
         foreach (var g in row["groups"]!.AsArray())
             if (!(doc["groups"] as JsonArray ?? new()).Any(v => v.N("id") == g!.GetValue<long>()))
                 throw new ApiException(

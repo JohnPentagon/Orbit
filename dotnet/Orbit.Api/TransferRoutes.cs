@@ -79,13 +79,20 @@ public sealed class TransferRoutes(
             p.Required("target_id"),
             !verification
         );
-        if (
-            b.Version != p.N("target_generation")
-            || !verification && (a.Version != p.N("source_generation") || p.N("expires") <= Now)
-        )
+        if (b.Version != p.N("target_generation"))
             throw new ApiException(
                 409,
-                "Transfer preview expired or a connection changed. Prepare a fresh preview; completed items remain recorded."
+                "The destination connection changed. Reload files for a fresh preview; previous completed items remain recorded."
+            );
+        if (!verification && a.Version != p.N("source_generation"))
+            throw new ApiException(
+                409,
+                "The source connection changed. Reload files for a fresh preview; previous completed items remain recorded."
+            );
+        if (!verification && p.N("expires") <= Now)
+            throw new ApiException(
+                409,
+                "Transfer preview expired. Use Reload files for fresh preview, review the current values and prepare a new preview. No upload was sent by this attempt."
             );
         if (!verification && p.S("mapping_id").Length > 0)
         {
@@ -310,6 +317,13 @@ public sealed class TransferRoutes(
                 var field = rule!.Required("source_field");
                 var value = AnalysisRoutes.Transform(fields[field], rule.S("transform", "copy"));
                 var key = MetadataName(rule!.Required("target_field"));
+                if (body.B("route_identity"))
+                    key = key switch
+                    {
+                        "number" => "DRAWING_NUM",
+                        "title" => "DRAWING_TITLE",
+                        _ => key,
+                    };
                 if (quality == "validate")
                 {
                     if (value == null || value.ToString() == "[not captured]")
@@ -336,7 +350,18 @@ public sealed class TransferRoutes(
                         issues.Add("Required value missing: " + key);
                 }
                 if (value != null)
+                {
+                    if (
+                        metadata.Any(m =>
+                            string.Equals(m.Key, key, StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                        throw new ApiException(
+                            422,
+                            "Multiple parameter mappings resolve to the same upload key: " + key
+                        );
                     metadata[key] = value.DeepClone();
+                }
             }
             foreach (var c in constant)
             {
@@ -375,11 +400,59 @@ public sealed class TransferRoutes(
                     );
                 groups.Add(body.N("group_id"));
             }
+            var routingKeys = new JsonArray();
+            void Route(string name, string value)
+            {
+                if (
+                    metadata.Any(m =>
+                        string.Equals(m.Key, name, StringComparison.OrdinalIgnoreCase)
+                    )
+                )
+                    throw new ApiException(
+                        422,
+                        "The selected routing option duplicates upload key "
+                            + name
+                            + ". Use either the routing selector or a mapped/constant key."
+                    );
+                if (value.Length > 200 || value.Any(char.IsControl))
+                    throw new ApiException(
+                        422,
+                        "Use a workflow/group name up to 200 characters without control characters."
+                    );
+                metadata[name] = value;
+                routingKeys.Add(name);
+            }
+            if (body.B("route_group") && groups.Count > 0)
+                Route(
+                    "TARGET_GROUP",
+                    Array(inventory["groups"])
+                        .First(g => g.N("id") == groups[0]!.GetValue<long>())
+                        .S("name")
+                );
+            var workflow = body.S("workflow").Trim();
+            if (workflow.Length > 0)
+                Route("WORKFLOW", workflow);
             if (
                 metadata.Select(m => m.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()
                 != metadata.Count
             )
                 throw new ApiException(422, "Upload metadata contains case-ambiguous keys.");
+            var identity = new JsonObject();
+            if (body.B("route_identity"))
+                foreach (
+                    var pair in new[] { ("DRAWING_NUM", "number"), ("DRAWING_TITLE", "title") }
+                )
+                    if (metadata.TryGetPropertyValue(pair.Item1, out var value))
+                    {
+                        var scalar = value is JsonArray list && list.Count == 1 ? list[0] : value;
+                        if (scalar is not JsonValue || Text(scalar).Trim().Length == 0)
+                            throw new ApiException(
+                                422,
+                                pair.Item1 + " requires one non-empty value."
+                            );
+                        identity[pair.Item2] = Text(scalar);
+                        routingKeys.Add(pair.Item1);
+                    }
             var payloadMetadata = new JsonArray();
             foreach (var m in metadata)
             {
@@ -423,6 +496,9 @@ public sealed class TransferRoutes(
                         ["metadata"] = payloadMetadata,
                     },
                     ["groups"] = groups,
+                    ["routing_keys"] = routingKeys,
+                    ["identity"] = identity,
+                    ["workflow"] = workflow,
                     ["group_labels"] = new JsonArray(
                         groups
                             .Select(g =>
@@ -465,6 +541,9 @@ public sealed class TransferRoutes(
             ["inventory_digest"] = RedEyeRoutes.Digest(inventory),
             ["quality_mode"] = quality,
             ["structure"] = structure,
+            ["workflow"] = body.S("workflow").Trim(),
+            ["route_group"] = body.B("route_group"),
+            ["route_identity"] = body.B("route_identity"),
             ["conflict_policy"] = conflict,
             ["expires"] = Now + 1800,
             ["created"] = DateTimeOffset.UtcNow.ToString("O"),
@@ -657,6 +736,7 @@ public sealed class TransferRoutes(
                         );
                     }
                     var payload = row["payload"]!.DeepClone().AsObject();
+                    payload["fileHash"] = sha;
                     payload["artefactHash"] = new JsonObject
                     {
                         ["sha256"] = sha,

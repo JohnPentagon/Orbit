@@ -23,6 +23,7 @@ public sealed class TransferTransport : HttpMessageHandler
     public bool BadReadback;
     public bool OversizedSource;
     public bool InventoryCrash;
+    public bool WrongWorkflow;
     public string? DuplicateResponse;
     public bool FailGroups;
     public Func<Task>? DuringDownload;
@@ -191,9 +192,17 @@ public sealed class TransferTransport : HttpMessageHandler
             var form = Assert.IsType<MultipartFormDataContent>(request.Content);
             var file = form.Single(p => p.Headers.ContentDisposition!.Name!.Trim('"') == "file");
             Assert.Equal(Bytes, await file.ReadAsByteArrayAsync(ct));
+            Assert.Equal("application/pdf", file.Headers.ContentType!.MediaType);
             var data = form.Single(p => p.Headers.ContentDisposition!.Name!.Trim('"') == "data");
             Payload = JsonNode.Parse(await data.ReadAsStringAsync(ct))!.AsObject();
             Assert.False(Payload.B("noFile"));
+            Assert.Equal(Payload["artefactHash"].S("sha256"), Payload.S("fileHash"));
+            Assert.Equal(
+                Convert
+                    .ToHexString(System.Security.Cryptography.MD5.HashData(Bytes))
+                    .ToLowerInvariant(),
+                Payload["artefactHash"].S("md5")
+            );
             Assert.Equal(64, Payload["artefactHash"].S("sha256").Length);
             if (LostUploadResponse)
                 throw new HttpRequestException("fixture upload result lost");
@@ -212,6 +221,23 @@ public sealed class TransferTransport : HttpMessageHandler
                 new JsonObject
                 {
                     ["id"] = 777,
+                    ["number"] = (Payload?["metadata"] as JsonArray ?? new())
+                        .FirstOrDefault(m => m.S("name") == "DRAWING_NUM")
+                        ?["value"]?[0]?.ToString()
+                        ?? "",
+                    ["title"] = (Payload?["metadata"] as JsonArray ?? new())
+                        .FirstOrDefault(m => m.S("name") == "DRAWING_TITLE")
+                        ?["value"]?[0]?.ToString()
+                        ?? "",
+                    ["workflow"] = new JsonObject
+                    {
+                        ["name"] = WrongWorkflow
+                            ? "Other workflow"
+                            : (Payload?["metadata"] as JsonArray ?? new())
+                                .FirstOrDefault(m => m.S("name") == "WORKFLOW")
+                                ?["value"]?[0]?.ToString()
+                                ?? "",
+                    },
                     ["groups"] = new JsonArray(
                         Groups
                             .Select(g => (JsonNode)new JsonObject { ["id"] = g!.DeepClone() })
@@ -219,6 +245,15 @@ public sealed class TransferTransport : HttpMessageHandler
                     ),
                     ["metadata"] = new JsonArray(
                         (Payload?["metadata"] as JsonArray ?? new())
+                            .Where(m =>
+                                !new[]
+                                {
+                                    "WORKFLOW",
+                                    "TARGET_GROUP",
+                                    "DRAWING_NUM",
+                                    "DRAWING_TITLE",
+                                }.Contains(m.S("name"))
+                            )
                             .SelectMany(m =>
                                 m!["value"]!
                                     .AsArray()
@@ -947,5 +982,112 @@ public sealed class TransferTests
                 md5
             )
         );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Upload_rule_group_and_workflow_are_reviewed_sent_and_verified(
+        bool wrongWorkflow
+    )
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var body = x.Body();
+        body["workflow"] = "Issued Information";
+        body["route_group"] = true;
+        body["group_id"] = 7;
+        var run = await x.Preview(body);
+        var metadata = run["items"]![0]!["payload"]!["metadata"]!.AsArray();
+        Assert.Contains(metadata, m =>
+            m.S("name") == "TARGET_GROUP" && m!["value"]![0]!.ToString() == "Civil drawings"
+        );
+        Assert.Contains(metadata, m =>
+            m.S("name") == "WORKFLOW" && m!["value"]![0]!.ToString() == "Issued Information"
+        );
+        x.Vendor.WrongWorkflow = wrongWorkflow;
+        var result = await x.Ok(await x.Send(run));
+        Assert.Equal(wrongWorkflow ? "uploaded_needs_review" : "completed", result.S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+        Assert.Contains(x.Vendor.Payload!["metadata"]!.AsArray(), m => m.S("name") == "WORKFLOW");
+    }
+
+    [Fact]
+    public async Task Routing_selectors_cannot_silently_replace_a_mapped_or_constant_upload_key()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var body = x.Body();
+        body["workflow"] = "Issued Information";
+        body["metadata"]!["WORKFLOW"] = "Conflicting value";
+        var response = await x.Client.PostAsJsonAsync(TransferScenario.Root + "/preview", body);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Number_and_title_upload_keys_are_verified_as_core_artefact_values()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var body = x.Body();
+        body["route_identity"] = true;
+        body["metadata"]!["DRAWING_NUM"] = "D-001";
+        body["metadata"]!["DRAWING_TITLE"] = "Plan";
+        var run = await x.Preview(body);
+        Assert.Equal("D-001", run["items"]![0]!["identity"].S("number"));
+        Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Mapped_document_number_and_title_are_translated_to_explicit_upload_rule_keys()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        await x.Db(async db =>
+        {
+            var source = (
+                await db.Find(TransferScenario.Tenant, "uat-project", "connection", "source")
+            )!;
+            db.Add(
+                TransferScenario.Tenant,
+                "uat-project",
+                "mapping",
+                "identity-map",
+                new()
+                {
+                    ["source"] = new JsonObject
+                    {
+                        ["id"] = "source",
+                        ["scope"] = source.Data()["configuration"]!.DeepClone(),
+                    },
+                    ["target"] = new JsonObject { ["id"] = "target" },
+                    ["rules"] = new JsonArray(
+                        new JsonObject
+                        {
+                            ["source_field"] = "attributes.displayName",
+                            ["target_field"] = "number",
+                            ["transform"] = "filename_stem",
+                        },
+                        new JsonObject
+                        {
+                            ["source_field"] = "attributes.description",
+                            ["target_field"] = "title",
+                            ["transform"] = "copy",
+                        }
+                    ),
+                }
+            );
+            await db.SaveChangesAsync();
+        });
+        var body = x.Body();
+        body["mapping_id"] = "identity-map";
+        body["route_identity"] = true;
+        var run = await x.Preview(body);
+        Assert.Equal("Plan", run["items"]![0]!["identity"].S("number"));
+        Assert.Equal("Civil", run["items"]![0]!["identity"].S("title"));
+        Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
     }
 }

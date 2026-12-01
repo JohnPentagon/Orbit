@@ -106,3 +106,35 @@ The exact live payload was not accessible during development; the supported vari
 - [ ] Customer: repeat a previously blocked nonduplicate test file and verify the destination upload/read-back.
 - [ ] Customer: copy identical content again and confirm the duplicate policy skips/stops it without uploading.
 - [ ] If still blocked: report the visible response shape and phase; no terminal or API key is needed.
+
+## v0.22.0 — add-in routing conventions and fresh-preview recovery
+
+The supplied Revit upload example confirms a useful bucket-specific convention: `TARGET_GROUP` contains the group **name**, `WORKFLOW` the workflow rule value, and `DRAWING_NUM` / `DRAWING_TITLE` the document identity values. It uses the same multipart `file` + JSON `data` endpoint. This is reference evidence, not independent live verification of all buckets. No credential or customer-specific group/workflow default from the example is embedded in ORBIT.
+
+### Expired previews
+
+The supplied screenshot's 409 occurred at the preview-expiry/connection-generation guard, before another duplicate check or upload. Messages shown on the file rows were retained from the earlier attempt. Refreshing history does not renew an old preview.
+
+The portal now marks expired previews, disables copying them and offers **Reload files for fresh preview**. This performs source/destination reads, reselects still-available unuploaded file IDs, restores the connection pair, profile, artefact type, quality mode, group choices and saved workflow where available. It clears confirmation and additional constant/path keys: review/re-enter those values and confirm the upload rules before preparing a new preview. It never copies during reload and does not silently reuse completed/skipped items. Uncertain or in-progress uploads must be reconciled first. Earlier batches and their errors stay in history.
+
+For a changed connection, use the same reload action. A profile whose source scope changed still requires deliberate editing/parameter refresh; the transfer does not retarget it automatically.
+
+### Routing controls
+
+- Select a destination group from the existing group list. **Send TARGET_GROUP routing key** submits its name with the upload, as in the example, as well as retaining the explicit group association/read-back step.
+- Enter the exact optional **RedEye workflow** value confirmed for the bucket. Previously used names for the selected connection appear as suggestions. This is not an invented workflow-catalogue API or a claim to list every workflow.
+- **Use DRAWING_NUM / DRAWING_TITLE** explicitly translates profile mappings to core `number`/`title` into those upload-rule keys. Use a profile to generate different values per file; additional constant keys apply to every selected file. The checkbox can be disabled for buckets using different rules.
+- All emitted keys/values appear in the reviewed payload. Conflicting mapped/constant/selector keys are rejected instead of silently overwritten.
+- Routing keys are consumed as routing inputs, not assumed to persist as metadata. Selected group membership, workflow name and document number/title are checked on the resulting artefact. Other metadata and file hashes are still verified. A mismatch remains Uploaded — review required; it does not trigger another upload.
+- PDF originals use `application/pdf`; DWG/DXF use their specific media types. The payload includes top-level `fileHash` and separately computed SHA-256 and MD5 hashes. The add-in sample placed its SHA-256 value in the MD5 property; ORBIT does not reproduce that error.
+
+No setting changes or new Azure resources are required. Existing transfer execution controls remain in force. The optional duplicate-response compatibility fix from v0.21.2 remains included. Live customer copy acceptance is still pending.
+
+Customer checks:
+
+- [ ] Reload an expired Not uploaded batch and prepare a new preview; confirm no upload happens until confirmation.
+- [ ] Choose the correct group and exact WORKFLOW value used by the approved bucket rules.
+- [ ] Review per-file DRAWING_NUM / DRAWING_TITLE mappings, or use one disposable file with the appropriate constants.
+- [ ] Copy one test PDF and confirm group, workflow, identity, metadata and bytes in RedEye.
+- [ ] Repeat for DWG when available and check its artefact type/media handling.
+- [ ] Confirm mismatched workflow/identity remains visible for review and never causes an automatic reupload.

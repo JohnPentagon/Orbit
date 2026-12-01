@@ -1,3 +1,5 @@
+> v0.22.0 adds explicit upload-rule group/workflow/identity choices and guided expired-preview recovery. See [file transfer instructions](FILE_TRANSFERS.md). Live acceptance remains pending.
+
 > v0.21.2 corrects optional empty RedEye duplicate-check results. See [file transfer compatibility notes](FILE_TRANSFERS.md). Existing settings stay unchanged; customer retry verification is pending.
 
 > v0.21.1 fixes empty transfer responses and exposes unresolved status. See the [transfer response recovery notes](FILE_TRANSFERS.md#v0211--interruptedempty-response-fix-1-december-2026). Inspect the existing batch before copying again.
