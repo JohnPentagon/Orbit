@@ -653,11 +653,14 @@ public sealed class TransferRoutes(
                     (who, record, a, b) = await Fresh(ctx, project, id);
                     var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
                     row["sha256"] = sha;
+                    row["md5"] = Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
+                    phase = "earlier transfer receipt check";
                     key = RedEyeRoutes.Digest(new JsonArray(b.Id, sha));
                     row["receipt"] = key;
                     var previous = await db.Find(who.Tenant, project, "transfer-receipt", key);
                     if (
                         previous != null
+                        && previous.Data().S("status") != "released"
                         && !(
                             previous.Data().S("transfer") == id
                             && previous.Data().S("item") == itemId
@@ -666,10 +669,14 @@ public sealed class TransferRoutes(
                     )
                     {
                         if (previous.Data().S("status") != "completed")
+                        {
+                            row["prior_transfer"] = previous.Data().S("transfer");
+                            row["prior_item"] = previous.Data().S("item");
                             throw new ApiException(
                                 409,
                                 "An earlier upload of these bytes is unresolved. Recheck its destination before another copy."
                             );
+                        }
                         row["status"] = plan.S("conflict_policy") == "skip" ? "skipped" : "blocked";
                         row["message"] =
                             "Identical bytes were already copied by ORBIT to this connection.";
@@ -711,6 +718,8 @@ public sealed class TransferRoutes(
                         previous = (await db.Find(who.Tenant, project, "transfer-receipt", key))!;
                         var d = previous.Data();
                         d["status"] = "reserved";
+                        d["transfer"] = id;
+                        d["item"] = itemId;
                         db.Change(previous, d);
                     }
                     // Reserve the content hash and in-progress row in one transaction.
@@ -831,10 +840,19 @@ public sealed class TransferRoutes(
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
+                if (
+                    uploadStarted
+                    && e is VendorTransferException returned
+                    && returned.ArtefactId > 0
+                )
+                    row["artefact_id"] = returned.ArtefactId;
                 row["status"] =
                     row.N("artefact_id") > 0 ? "uploaded_needs_review"
                     : uploadStarted || reconcile ? "uncertain"
+                    : row.S("prior_transfer").Length > 0 ? "blocked_previous"
                     : "failed";
+                if (e is VendorTransferException rejection)
+                    row["vendor_http_status"] = rejection.VendorStatus;
                 row["phase"] = phase;
                 row["reference"] = ctx.TraceIdentifier;
                 logger.LogWarning(
@@ -870,6 +888,106 @@ public sealed class TransferRoutes(
         }
     }
 
+    public static bool Rejected400(JsonNode row) =>
+        row.N("artefact_id") == 0
+        && row.S("phase") == "RedEye upload"
+        && row.S("status") == "uncertain"
+        && (
+            row.N("vendor_http_status") == 400
+            || row.S("message").StartsWith("RedEye returned HTTP 400.", StringComparison.Ordinal)
+        );
+
+    public async Task<JsonObject> Earlier(HttpContext ctx, string project, string id, string item)
+    {
+        var who = await Actor.Resolve(ctx, db, cfg);
+        await who.Project(db, project);
+        var run = await db.Find(who.Tenant, project, "transfer", id)
+            ?? throw new ApiException(404, "Transfer unavailable.");
+        var row = Array(run.Data()["items"]).FirstOrDefault(r => r.S("id") == item)
+            ?? throw new ApiException(404, "File unavailable.");
+        var receipt = await db.Find(who.Tenant, project, "transfer-receipt", row.S("receipt"))
+            ?? throw new ApiException(404, "No earlier upload receipt was recorded.");
+        var earlier = await db.Find(who.Tenant, project, "transfer", receipt.Data().S("transfer"))
+            ?? throw new ApiException(404, "Earlier transfer unavailable.");
+        return Public(earlier);
+    }
+
+    public async Task<JsonObject> ResolveRejected(
+        HttpContext ctx,
+        string project,
+        string id,
+        string itemId,
+        JsonObject body
+    )
+    {
+        var actor = await Actor.Resolve(ctx, db, cfg);
+        Operator(actor);
+        await actor.Project(db, project);
+        var gate = Locks.GetOrAdd(actor.Tenant + ":" + project + ":" + id, _ => new(1));
+        if (!await gate.WaitAsync(0))
+            throw new ApiException(409, "This batch is running. Wait and refresh its history.");
+        try
+        {
+            if (!body.B("confirmed_absent"))
+                throw new ApiException(
+                    422,
+                    "Check RedEye and confirm no artefact or revision was created before releasing this rejection."
+                );
+            var (who, record, a, b) = await Fresh(ctx, project, id, true);
+            var row = Array(record.Data()["items"])
+                .FirstOrDefault(r => r.S("id") == itemId)
+                ?.DeepClone()
+                .AsObject()
+                ?? throw new ApiException(404, "File unavailable.");
+            if (!Rejected400(row))
+                throw new ApiException(
+                    409,
+                    "Only a recorded HTTP 400 upload rejection with no returned artefact ID can use this action. Other uncertain outcomes require destination reconciliation."
+                );
+            var receipt = await db.Find(who.Tenant, project, "transfer-receipt", row.S("receipt"));
+            if (
+                receipt == null
+                || receipt.Data().S("transfer") != id
+                || receipt.Data().S("item") != itemId
+            )
+                throw new ApiException(
+                    409,
+                    "The receipt belongs to a different attempt. Open that attempt instead."
+                );
+            if (await vendor.Exists(b, row.Required("sha256"), row.S("md5"), ctx.RequestAborted))
+                throw new ApiException(
+                    409,
+                    "RedEye reports a matching content hash. Inspect the existing artefact and reconcile; the reservation was not released."
+                );
+            await Fresh(ctx, project, id, true);
+            db.ChangeTracker.Clear();
+            record = (await db.Find(who.Tenant, project, "transfer", id))!;
+            receipt = (await db.Find(who.Tenant, project, "transfer-receipt", row.S("receipt")))!;
+            if (receipt.Data().S("transfer") != id || receipt.Data().S("item") != itemId)
+                throw new ApiException(409, "Receipt changed during review.");
+            var plan = record.Data();
+            var rows = plan["items"]!.AsArray();
+            var index = Enumerable.Range(0, rows.Count).First(n => rows[n].S("id") == itemId);
+            row["status"] = "rejected_resolved";
+            row["message"] =
+                "Owner confirmed no destination artefact/revision; no matching content hash was reported. Rejection released for a fresh reviewed preview. No file was uploaded by this action.";
+            rows[index] = row;
+            db.Change(record, plan);
+            var r = receipt.Data();
+            r["status"] = "released";
+            db.Change(receipt, r);
+            db.Audit(who, "transfer.http400_reviewed_absent", project, id);
+            await db.SaveChangesAsync();
+            var result = Public(record);
+            result["active"] = false;
+            return result;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     public static JsonObject Public(Record record)
     {
         var p = record.Data();
@@ -887,6 +1005,7 @@ public sealed class TransferRoutes(
                     ["groups"] = row["groups"]!.DeepClone(),
                 }
             );
+            row!["can_resolve_rejection"] = Rejected400(row);
             row.AsObject().Remove("source");
         }
         return p;
@@ -969,6 +1088,27 @@ public sealed class TransferRoutes(
                 )!;
                 return Results.Ok(Public(r));
             }
+        );
+        app.MapGet(
+            root + "/{id}/items/{item}/earlier",
+            async (
+                string project,
+                string id,
+                string item,
+                HttpContext ctx,
+                TransferRoutes transfers
+            ) => Results.Ok(await transfers.Earlier(ctx, project, id, item))
+        );
+        app.MapPost(
+            root + "/{id}/items/{item}/resolve-rejection",
+            async (
+                string project,
+                string id,
+                string item,
+                JsonObject body,
+                HttpContext ctx,
+                TransferRoutes transfers
+            ) => Results.Ok(await transfers.ResolveRejected(ctx, project, id, item, body))
         );
         foreach (var action in new[] { "execute", "recheck" })
         {

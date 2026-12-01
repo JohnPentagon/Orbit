@@ -7,6 +7,13 @@ using System.Text.RegularExpressions;
 
 namespace Orbit.Api;
 
+public sealed class VendorTransferException(int status, string message, long artefactId = 0)
+    : ApiException(502, message)
+{
+    public int VendorStatus { get; } = status;
+    public long ArtefactId { get; } = artefactId;
+}
+
 /// <summary>Fixed Autodesk/RedEye endpoints; signed storage URLs never receive API credentials.</summary>
 public sealed class TransferVendor(
     IHttpClientFactory factory,
@@ -113,10 +120,59 @@ public sealed class TransferVendor(
             .CreateClient("transfer")
             .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
-            throw new ApiException(
-                502,
-                $"RedEye returned HTTP {(int)response.StatusCode}. Inspect transfer history before retrying."
+        {
+            var explanation = "";
+            long returnedArtefact = 0;
+            try
+            {
+                var raw = await Limited(response.Content, 16384, ct);
+                if (JsonNode.Parse(raw) is JsonObject error)
+                {
+                    returnedArtefact = error.N(
+                        "artefact_id",
+                        (error["artefact"] as JsonObject).N("id")
+                    );
+                    var parts = new[] { "title", "error", "message" }
+                        .Select(k => error.S(k))
+                        .Where(v => v.Length > 0)
+                        .Distinct();
+                    explanation = string.Join(" · ", parts);
+                    explanation = explanation.Replace(
+                        secret,
+                        "[credential-removed]",
+                        StringComparison.OrdinalIgnoreCase
+                    );
+                    explanation = Regex.Replace(
+                        explanation,
+                        @"https?://[^\s<>""']+",
+                        "[URL removed]",
+                        RegexOptions.IgnoreCase
+                    );
+                    explanation = Regex.Replace(
+                        explanation,
+                        @"(?i)Bearer\s+[^\s,;""']+",
+                        "Bearer [credential-removed]"
+                    );
+                    explanation = new string(
+                        explanation.Where(c => !char.IsControl(c) || c == ' ').ToArray()
+                    );
+                    if (explanation.Length > 1200)
+                        explanation = explanation[..1200] + "…";
+                }
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or ApiException) { }
+            throw new VendorTransferException(
+                (int)response.StatusCode,
+                $"RedEye returned HTTP {(int)response.StatusCode}. "
+                    + (
+                        explanation.Length > 0
+                            ? "Vendor validation: " + explanation + ". "
+                            : "No supported validation detail was returned. "
+                    )
+                    + "Inspect transfer history before retrying.",
+                returnedArtefact
             );
+        }
         return JsonNode.Parse(await Limited(response.Content, 1_048_576, ct))
             ?? throw new ApiException(502, "RedEye returned no transfer result.");
     }
@@ -286,7 +342,9 @@ public sealed class TransferVendor(
         var result = await Post(
             target,
             "/api/v2/files/exist",
-            JsonContent.Create(new { hashes = new[] { sha256, md5 } }),
+            JsonContent.Create(
+                new { hashes = new[] { sha256, md5 }.Where(v => v.Length > 0).ToArray() }
+            ),
             ct
         );
         return ExistingHashes(result, sha256, md5);
@@ -324,6 +382,7 @@ public sealed class TransferVendor(
             || items.Any(i =>
                 i is not JsonValue value
                 || !value.TryGetValue<string>(out var hash)
+                || string.IsNullOrEmpty(hash)
                 || !string.Equals(hash, sha256, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(hash, md5, StringComparison.OrdinalIgnoreCase)
             )

@@ -105,7 +105,7 @@ public sealed class OrbitDb(DbContextOptions<OrbitDb> options) : DbContext(optio
     }
 }
 
-public sealed class ApiException(int status, string message) : Exception(message)
+public class ApiException(int status, string message) : Exception(message)
 {
     public int Status => status;
 }

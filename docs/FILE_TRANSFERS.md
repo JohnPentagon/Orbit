@@ -138,3 +138,32 @@ Customer checks:
 - [ ] Copy one test PDF and confirm group, workflow, identity, metadata and bytes in RedEye.
 - [ ] Repeat for DWG when available and check its artefact type/media handling.
 - [ ] Confirm mismatched workflow/identity remains visible for review and never causes an automatic reupload.
+
+## v0.22.1 — HTTP 400 explanations and prior-attempt recovery
+
+Customer UAT reached RedEye upload and received HTTP 400. Another file was blocked by an earlier unresolved receipt, and the batch stopped before a later ready file. HTTP 400 indicates a rejected request; it does not establish which routing/value was invalid or prove that the vendor made no partial change.
+
+ORBIT now reads bounded JSON `title`, `error` and `message` fields from the vendor error response and displays the explanation with the HTTP status and phase. The active API key, Bearer credentials and URLs are removed, and raw error bodies are not logged. Error text may still describe project field values; it remains project-scoped data. If RedEye supplies no supported JSON detail, the portal says so instead of inventing a cause.
+
+### Existing blocked attempts
+
+- **Blocked by earlier attempt** is now distinct from a retryable download failure. **Open earlier blocking attempt** locates the receipt-owning batch, including legacy rows and older batches outside the latest 50, without sending another upload.
+- If an artefact/revision exists, use its ID with **Recheck destination — no upload**. This verifies bytes before any reviewed group operation.
+- Only a recorded **HTTP 400 at RedEye upload, with no returned artefact ID**, can use the absence-review action. Check the bucket, document number and revision history in RedEye first. Do not confirm absence while processing may still be pending or if any artefact/revision was created.
+- After the owner confirms that check, ORBIT rechecks content hashes. Any matching hash stops release. An unchanged destination connection, current owner permissions, inactive batch and exact receipt ownership are required. This action uploads nothing.
+- A successful review marks the old row **Rejection reviewed — prepare fresh preview**, records the acting user, and releases only its owned reservation. Correct the validation/routing issue, reload the files and prepare a fresh preview. The old preview itself cannot be executed again. The next reviewed attempt must claim the receipt atomically under its own ID.
+- Timeouts, lost responses, HTTP 403/500 and responses identifying an artefact cannot use this action. They remain subject to destination reconciliation. There is no general “ignore unresolved upload” switch.
+
+Unticking TARGET_GROUP or DRAWING_NUM/TITLE routing changes the payload. It does not make those keys optional for a bucket whose upload rules require them. Use the exact convention confirmed by the working utility/admin, and inspect the new vendor validation message before changing values. The source files remain untouched.
+
+Customer acceptance:
+
+- [ ] Deploy v0.22.1 and inspect the vendor validation explanation on the next reviewed test.
+- [ ] For an earlier blocker, open its owning attempt rather than creating repeated replacement batches.
+- [ ] Check RedEye for any created artefact/revision; reconcile it if present.
+- [ ] Only for an eligible HTTP 400 with confirmed absence, review/release the rejection, correct the payload and prepare a fresh one-file preview.
+- [ ] Confirm resolution itself sends no file and that a matching remote hash prevents release.
+
+Automated tests simulate a RedEye rejection; they do not identify the actual missing/invalid field in the live bucket. Live payload correction and successful upload remain pending.
+
+In this UAT exchange, the owner confirmed that **Use DRAWING_NUM / DRAWING_TITLE** had been unticked while TARGET_GROUP remained checked. That disables alias translation for core number/title mappings; it does not remove explicit canonical keys supplied separately. The preview must be inspected for actual keys/values. Re-enable the convention when using the supplied add-in's bucket rules, and supply a mapping or single-file constants; ticking the option alone does not generate identity values. The actual HTTP 400 field-level cause still requires RedEye's validation detail.

@@ -1,3 +1,5 @@
+> v0.22.1 surfaces RedEye validation errors and adds guarded prior-attempt/HTTP 400 recovery. See [file transfer instructions](FILE_TRANSFERS.md). No settings change is required; live acceptance remains pending.
+
 > v0.22.0 adds explicit upload-rule group/workflow/identity choices and guided expired-preview recovery. See [file transfer instructions](FILE_TRANSFERS.md). Live acceptance remains pending.
 
 > v0.21.2 corrects optional empty RedEye duplicate-check results. See [file transfer compatibility notes](FILE_TRANSFERS.md). Existing settings stay unchanged; customer retry verification is pending.

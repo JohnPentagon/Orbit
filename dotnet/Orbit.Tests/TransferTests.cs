@@ -17,6 +17,8 @@ public sealed class TransferTransport : HttpMessageHandler
     public int Uploads;
     public int Assignments;
     public bool LostUploadResponse;
+    public int RejectUploadStatus;
+    public bool RejectWithArtefact;
     public bool Duplicate;
     public bool BadStorage;
     public bool ChangedVersion;
@@ -186,6 +188,24 @@ public sealed class TransferTransport : HttpMessageHandler
         if (path == "/api/v2/upload")
         {
             Uploads++;
+            if (RejectUploadStatus > 0 && RejectWithArtefact)
+                return new((HttpStatusCode)RejectUploadStatus)
+                {
+                    Content = new StringContent(
+                        "{\"artefact_id\":777,\"error\":\"Processing needs review\"}",
+                        Encoding.UTF8,
+                        "application/json"
+                    ),
+                };
+            if (RejectUploadStatus > 0)
+                return new((HttpStatusCode)RejectUploadStatus)
+                {
+                    Content = new StringContent(
+                        "{\"title\":\"Bad Request\",\"error\":\"Missing DRAWING_NUM; redeye-fixture-key; https://private.s3.amazonaws.com/a?X-Amz-Signature=secret\"}",
+                        Encoding.UTF8,
+                        "application/json"
+                    ),
+                };
             if (DuringUpload != null)
                 await DuringUpload();
             Assert.Equal("?async=false", u.Query);
@@ -486,7 +506,7 @@ public sealed class TransferTests
         x.Vendor.LostUploadResponse = true;
         Assert.Equal("uncertain", (await x.Ok(await x.Send(first))).S("status"));
         Assert.Equal(HttpStatusCode.Conflict, (await x.Send(first)).StatusCode);
-        Assert.Equal("failed", (await x.Ok(await x.Send(second))).S("status"));
+        Assert.Equal("blocked_previous", (await x.Ok(await x.Send(second))).S("status"));
         await x.Db(async db =>
             Assert.Equal(
                 "uncertain",
@@ -1088,6 +1108,182 @@ public sealed class TransferTests
         Assert.Equal("Plan", run["items"]![0]!["identity"].S("number"));
         Assert.Equal("Civil", run["items"]![0]!["identity"].S("title"));
         Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Http400_details_are_redacted_and_reviewed_absence_can_release_only_its_owned_receipt()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.RejectUploadStatus = 400;
+        var rejected = await x.Ok(await x.Send(run));
+        Assert.Equal("uncertain", rejected.S("status"));
+        Assert.Equal(400, rejected.N("vendor_http_status"));
+        Assert.Contains("Missing DRAWING_NUM", rejected.S("message"));
+        Assert.DoesNotContain("redeye-fixture-key", rejected.S("message"));
+        Assert.DoesNotContain("https://", rejected.S("message"));
+        var item = run["items"]![0]!;
+        var release =
+            TransferScenario.Root
+            + "/"
+            + run.S("id")
+            + "/items/"
+            + item.S("id")
+            + "/resolve-rejection";
+        Assert.Equal(
+            HttpStatusCode.UnprocessableEntity,
+            (await x.Client.PostAsJsonAsync(release, new { confirmed_absent = false })).StatusCode
+        );
+        x.Vendor.Duplicate = true;
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (await x.Client.PostAsJsonAsync(release, new { confirmed_absent = true })).StatusCode
+        );
+        x.Vendor.Duplicate = false;
+        var resolved = await x.Ok(
+            await x.Client.PostAsJsonAsync(release, new { confirmed_absent = true })
+        );
+        Assert.Equal("rejected_resolved", resolved["items"]![0].S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+        Assert.Equal(HttpStatusCode.Conflict, (await x.Send(run)).StatusCode);
+        var next = await x.Preview();
+        x.Vendor.RejectUploadStatus = 0;
+        Assert.Equal("completed", (await x.Ok(await x.Send(next))).S("status"));
+        Assert.Equal(2, x.Vendor.Uploads);
+        await x.Db(async db =>
+        {
+            var receipt = Assert.Single(
+                await db.List(TransferScenario.Tenant, "uat-project", "transfer-receipt")
+            );
+            Assert.Equal("completed", receipt.Data().S("status"));
+            Assert.Equal(next.S("id"), receipt.Data().S("transfer"));
+        });
+    }
+
+    [Theory]
+    [InlineData(403)]
+    [InlineData(500)]
+    public async Task Other_vendor_errors_cannot_use_the_http400_absence_release(int status)
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.RejectUploadStatus = status;
+        await x.Ok(await x.Send(run));
+        var path =
+            TransferScenario.Root
+            + "/"
+            + run.S("id")
+            + "/items/"
+            + run["items"]![0].S("id")
+            + "/resolve-rejection";
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (await x.Client.PostAsJsonAsync(path, new { confirmed_absent = true })).StatusCode
+        );
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Prior_blocker_navigation_is_scoped_and_does_not_upload()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var first = await x.Preview();
+        var second = await x.Preview();
+        x.Vendor.RejectUploadStatus = 400;
+        await x.Ok(await x.Send(first));
+        var blocked = await x.Ok(await x.Send(second));
+        Assert.Equal("blocked_previous", blocked.S("status"));
+        Assert.Equal(first.S("id"), blocked.S("prior_transfer"));
+        var earlier = await x.Ok(
+            await x.Client.GetAsync(
+                TransferScenario.Root
+                    + "/"
+                    + second.S("id")
+                    + "/items/"
+                    + second["items"]![0].S("id")
+                    + "/earlier"
+            )
+        );
+        Assert.Equal(first.S("id"), earlier.S("id"));
+        Assert.True(earlier["items"]![0].B("can_resolve_rejection"));
+        Assert.Equal(1, x.Vendor.Uploads);
+        using var viewer = await User(x, "viewer");
+        var path =
+            TransferScenario.Root
+            + "/"
+            + first.S("id")
+            + "/items/"
+            + first["items"]![0].S("id")
+            + "/resolve-rejection";
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await viewer.PostAsJsonAsync(path, new { confirmed_absent = true })).StatusCode
+        );
+    }
+
+    [Fact]
+    public async Task A_returned_artefact_id_prevents_absence_release_even_with_http400()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.RejectUploadStatus = 400;
+        x.Vendor.RejectWithArtefact = true;
+        var result = await x.Ok(await x.Send(run));
+        Assert.Equal("uploaded_needs_review", result.S("status"));
+        Assert.Equal(777, result.N("artefact_id"));
+        var path =
+            TransferScenario.Root
+            + "/"
+            + run.S("id")
+            + "/items/"
+            + run["items"]![0].S("id")
+            + "/resolve-rejection";
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (await x.Client.PostAsJsonAsync(path, new { confirmed_absent = true })).StatusCode
+        );
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Legacy_http400_records_are_reviewable_without_releasing_timeouts()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.RejectUploadStatus = 400;
+        await x.Ok(await x.Send(run));
+        await x.Db(async db =>
+        {
+            var r = (
+                await db.Find(TransferScenario.Tenant, "uat-project", "transfer", run.S("id"))
+            )!;
+            var d = r.Data();
+            var item = d["items"]![0]!.AsObject();
+            item.Remove("vendor_http_status");
+            item["message"] = "RedEye returned HTTP 400. Inspect transfer history before retrying.";
+            d["expires"] = 1;
+            db.Change(r, d);
+            await db.SaveChangesAsync();
+        });
+        var history = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+        Assert.True(history!["runs"]![0]!["items"]![0].B("can_resolve_rejection"));
+        var path =
+            TransferScenario.Root
+            + "/"
+            + run.S("id")
+            + "/items/"
+            + run["items"]![0].S("id")
+            + "/resolve-rejection";
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await x.Client.PostAsJsonAsync(path, new { confirmed_absent = true })).StatusCode
+        );
         Assert.Equal(1, x.Vendor.Uploads);
     }
 }
