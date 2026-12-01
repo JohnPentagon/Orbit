@@ -1,17 +1,15 @@
-# Latest manual Azure UAT package: v0.21.0
+# Latest manual Azure UAT package: v0.21.1
 
-Download **[ORBIT-UAT-0.21.0-dotnet10-win-x86.zip](ORBIT-UAT-0.21.0-dotnet10-win-x86.zip)** using **Download raw file** or **View raw** while signed in. Repository-wide Code → Download ZIP is source code, not a deployment package.
+Download **[ORBIT-UAT-0.21.1-dotnet10-win-x86.zip](ORBIT-UAT-0.21.1-dotnet10-win-x86.zip)** using **Download raw file** or **View raw** while signed in. Repository-wide Code → Download ZIP is source code, not a deployment package.
 
-Source `bee15b31451fc1d661c94085869421b26d3e6365`: self-contained ASP.NET Core 10, Windows x86, branded frontend. Adds Transfers for reviewed **Autodesk → RedEye file copies**, with optional mapped-value validation or explicit quality-check bypass, flat/path-metadata/existing-group routing, multipart originals, duplicate-content checks, durable upload reservations, byte/metadata/group read-back and rechecks that never upload again. Originals are retained. RedEye bucket rules determine whether an upload creates an artefact or revision; confirm them before testing. Other transfer directions and destination folder/group creation are not enabled.
+Source `e6a7694ec3a692ee3ea22a088a1db5b3a9a98786`: self-contained ASP.NET Core 10, Windows x86. Fixes the transfer portal's unconditional JSON parsing: empty/non-JSON server or gateway responses now show a useful HTTP error, reload transfer history, clear confirmation and never retry an upload automatically. If history is unavailable, stale copy controls are removed. Active requests stay blocked. File statuses are shown in batch summaries, and unresolved latest batches open automatically. Unexpected server failures record safe phase/reference diagnostics and pre/post-upload outcomes.
 
-UAT supports 1–10 selected files per batch, up to 20 MB per file. Previews are available immediately. **Execution defaults off:** add `Orbit__EnableFileTransfers=true` to the existing App Service environment and restart only when ready to copy. The metadata-edit flag is separate and unchanged. No new Azure resource is required.
+**86 native tests** and three browser workflows passed using simulated services. The original live transfer's underlying cause remains unconfirmed. This patch improves error handling and exposes the recorded outcome; it does not claim the original file was copied or failed.
 
-**82 native tests** and five browser workflows passed using simulated services. No live customer file was copied; vendor upload rules, permissions and end-to-end acceptance remain customer testing.
+Upload through the existing Kudu ZIP deployment, restart and confirm `/api/health` reports **0.21.1**. Preserve all existing settings, including `Orbit__EnableFileTransfers`, encryption key, data path and key ring. Open **Transfers → Refresh history** and inspect the existing batch before making another copy. Report its status, phase and reference if blocked; no credentials or document contents are needed.
 
-Upload this ZIP through the existing Kudu ZIP deployment and restart OrbitPortal. Confirm `/api/health` reports **0.21.0**, then open **Transfers**. Retain existing Entra settings, encryption key, data path, key ring and credentials.
+[Transfer setup and response recovery notes](../docs/FILE_TRANSFERS.md).
 
-[Setup, official API contracts and live testing checklist](../docs/FILE_TRANSFERS.md).
+SHA-256: `f20f335b4081b637b09a472c2b200caa18ff4429fc1c1b6338eb41d0a7069a85`.
 
-SHA-256: `8ce6387170c74012415f8382f53b57a5530e43a36146bb4ba75e026392284210`.
-
-Previous packages remain in Git history. This directory contains the current package to avoid selecting an outdated build.
+Previous packages remain in Git history. This directory contains the current package.
