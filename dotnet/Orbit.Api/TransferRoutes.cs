@@ -10,7 +10,8 @@ public sealed class TransferRoutes(
     OrbitDb db,
     IConfiguration cfg,
     ConnectorService reader,
-    TransferVendor vendor
+    TransferVendor vendor,
+    ILogger<TransferRoutes> logger
 )
 {
     static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new();
@@ -551,6 +552,7 @@ public sealed class TransferRoutes(
             var ct = deadline.Token;
             var uploadStarted = false;
             var ownsReservation = false;
+            var phase = "source version check";
             var key = row.S("receipt");
             try
             {
@@ -562,6 +564,7 @@ public sealed class TransferRoutes(
                             409,
                             "Source version or metadata changed. Prepare a new preview."
                         );
+                    phase = "source download";
                     var bytes = await vendor.Download(a, version.Required("storage", 3000), ct);
                     if (version.N("size") > 0 && bytes.LongLength != version.N("size"))
                         throw new ApiException(
@@ -594,6 +597,7 @@ public sealed class TransferRoutes(
                         await SaveRow(who, project, id, row, "transfer.duplicate_detected");
                         return row;
                     }
+                    phase = "destination duplicate check";
                     if (
                         await vendor.Exists(
                             b,
@@ -661,6 +665,7 @@ public sealed class TransferRoutes(
                     (who, record, a, b) = await Fresh(ctx, project, id);
                     // The durable reservation precedes the first irreversible request. No automatic HTTP retry.
                     uploadStarted = true;
+                    phase = "RedEye upload";
                     var response = await vendor.Upload(b, bytes, row.Required("name"), payload, ct);
                     var artefact = response.N("artefact_id", response["artefact"].N("id"));
                     if (
@@ -701,6 +706,7 @@ public sealed class TransferRoutes(
                 (who, record, a, b) = await Fresh(ctx, project, id, true);
                 {
                     // Verify the returned artefact bytes before changing any group associations.
+                    phase = "destination file verification";
                     var root = TransferVendor.Root(b, reader);
                     var link = await reader.Get(
                         new(root + "/api/v1/artefacts/" + row.N("artefact_id") + "/download"),
@@ -723,7 +729,9 @@ public sealed class TransferRoutes(
                         );
                 }
                 (who, record, a, b) = await Fresh(ctx, project, id, true);
+                phase = "destination group assignment";
                 await vendor.Assign(b, row.N("artefact_id"), row["groups"]!.AsArray(), ct);
+                phase = "destination metadata and file read-back";
                 await vendor.Verify(b, row.N("artefact_id"), row, ct);
                 await Fresh(ctx, project, id, true);
                 row["status"] = "completed";
@@ -741,23 +749,27 @@ public sealed class TransferRoutes(
                 );
                 return row;
             }
-            catch (Exception e)
-                when (e
-                        is ApiException
-                            or HttpRequestException
-                            or OperationCanceledException
-                            or System.Text.Json.JsonException
-                )
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 row["status"] =
                     row.N("artefact_id") > 0 ? "uploaded_needs_review"
                     : uploadStarted || reconcile ? "uncertain"
                     : "failed";
+                row["phase"] = phase;
+                row["reference"] = ctx.TraceIdentifier;
+                logger.LogWarning(
+                    "Transfer {TransferId} item {ItemId} stopped in {Phase} ({ErrorType}), reference {Reference}",
+                    id,
+                    itemId,
+                    phase,
+                    e.GetType().Name,
+                    ctx.TraceIdentifier
+                );
                 row["message"] =
                     e is ApiException ae ? ae.Message
                     : uploadStarted || reconcile
-                        ? "The destination outcome is uncertain. Recheck before any further upload."
-                    : "File preparation/download failed. No upload was sent; an explicit retry is available.";
+                        ? $"Transfer stopped during {phase}; the upload outcome needs rechecking. No second upload was sent. Reference: {ctx.TraceIdentifier}."
+                    : $"Transfer stopped during {phase}. No upload was sent. Reference: {ctx.TraceIdentifier}.";
                 await SaveRow(who, project, id, row, "transfer.item_stopped");
                 if (key.Length > 0 && (ownsReservation || reconcile))
                     await Receipt(
@@ -782,6 +794,9 @@ public sealed class TransferRoutes(
     {
         var p = record.Data();
         p["id"] = record.Id;
+        p["active"] =
+            Locks.TryGetValue(record.Tenant + ":" + record.Project + ":" + record.Id, out var gate)
+            && gate.CurrentCount == 0;
         foreach (var row in Array(p["items"]))
         {
             row!["preview_digest"] = RedEyeRoutes.Digest(

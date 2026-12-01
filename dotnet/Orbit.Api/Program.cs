@@ -141,7 +141,7 @@ builder
     .Services.AddHttpClient("vendor", c =>
     {
         c.Timeout = TimeSpan.FromSeconds(25);
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.21.0");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.21.1");
     })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ConnectorService>();
@@ -149,7 +149,7 @@ builder
     .Services.AddHttpClient("transfer", c =>
     {
         c.Timeout = TimeSpan.FromSeconds(120);
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.21.0");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.21.1");
     })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Logging.AddFilter("System.Net.Http.HttpClient.transfer", LogLevel.None);
@@ -228,6 +228,28 @@ app.Use(
                 }
             );
         }
+        catch (Exception e)
+            when (ctx.Request.Path.Value?.Contains("/transfers", StringComparison.Ordinal) == true)
+        {
+            app.Logger.LogError(
+                "Transfer request stopped ({ErrorType}), reference {Reference}",
+                e.GetType().Name,
+                ctx.TraceIdentifier
+            );
+            if (ctx.Response.HasStarted)
+            {
+                ctx.Abort();
+                return;
+            }
+            ctx.Response.StatusCode = 500;
+            await ctx.Response.WriteAsJsonAsync(
+                new
+                {
+                    detail = "The transfer request stopped unexpectedly. Refresh transfer history and inspect the recorded outcome before copying again.",
+                    reference = ctx.TraceIdentifier,
+                }
+            );
+        }
     }
 );
 app.UseAuthentication();
@@ -266,7 +288,7 @@ app.MapGet("/api/health", () => new
     {
         status = "ok",
         mode = "hosted-workspace",
-        version = "0.21.0",
+        version = "0.21.1",
         runtime = "ASP.NET Core 10",
     });
 app.MapGet("/api/readiness", async (OrbitDb db) =>

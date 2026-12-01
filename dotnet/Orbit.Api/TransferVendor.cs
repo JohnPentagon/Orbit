@@ -282,7 +282,7 @@ public sealed class TransferVendor(
             ct
         );
         var items =
-            result["items"] as JsonArray
+            (result as JsonObject)?["items"] as JsonArray
             ?? throw new ApiException(502, "RedEye duplicate-check response is unsupported.");
         if (items.Any(i => i?.ToString() != sha256 && i?.ToString() != md5))
             throw new ApiException(502, "RedEye returned an unexpected duplicate hash.");

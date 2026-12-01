@@ -80,3 +80,15 @@ The RedEye generated examples use localhost and omit effective authentication de
 - [ ] Confirm audit/history persistence after an app restart and the narrow-screen layout.
 
 Automated tests cover the three destination modes, multipart bytes and metadata, duplicate receipts/hashes, lost upload responses, group-only recovery, content mismatch before group changes, stale versions/configuration, preview/digest confirmation, CSRF/project/viewer boundaries, role revocation and concurrent requests. The browser fixture covers selection, mapping/quality options, group routing, disabled execution, confirmation, uncertain pause/recheck, persisted history, project switching and mobile layout. No live vendor credentials or customer files were used.
+
+## v0.21.1 — interrupted/empty response fix (1 December 2026)
+
+The portal previously called `Response.json()` unconditionally. An empty server/gateway response could therefore show “Unexpected end of JSON input” instead of the HTTP status and transfer outcome. That message alone does not prove whether an upload was sent.
+
+The patch handles empty/non-JSON responses, reloads recorded history after an interrupted execute/recheck, clears copy confirmation and never retries automatically. If history cannot be loaded, the actionable stale preview and history are removed until an explicit refresh succeeds. Active requests remain blocked from another copy. Unresolved latest batches open automatically and file statuses are also shown in the batch summary.
+
+Unexpected server errors now return structured diagnostics. File-level failures retain their phase and reference while distinguishing a known pre-upload failure from an uncertain/post-upload outcome. Diagnostic logs include exception type, phase and request reference, without raw exception text, credentials, signed URLs or vendor response bodies.
+
+For the reported live failure, the underlying vendor/server cause remains unconfirmed. Deploy v0.21.1, keep existing settings/data, open Transfers and select Refresh history. Inspect the existing batch before preparing another copy. If still blocked, report the visible status, “Stopped at” phase and reference only; no keys or document metadata are needed.
+
+Additional automated checks cover empty HTTP 500/200 responses, HTML gateway errors, connection loss, active requests, unavailable history, unexpected exceptions before/after upload and absence of automatic upload retries. Customer live verification is pending.

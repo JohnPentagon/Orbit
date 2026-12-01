@@ -22,6 +22,7 @@ public sealed class TransferTransport : HttpMessageHandler
     public bool ChangedVersion;
     public bool BadReadback;
     public bool OversizedSource;
+    public bool InventoryCrash;
     public bool FailGroups;
     public Func<Task>? DuringDownload;
     public Func<Task>? DuringUpload;
@@ -157,6 +158,8 @@ public sealed class TransferTransport : HttpMessageHandler
                     }
                 );
         }
+        if (path == "/api/v1/metadata-keys" && InventoryCrash)
+            throw new InvalidOperationException("private infrastructure details");
         if (path == "/api/v1/metadata-keys")
             return Json(
                 new JsonArray(
@@ -811,5 +814,79 @@ public sealed class TransferTests
             });
         Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
         Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Unexpected_errors_are_recorded_as_json_with_stage_and_no_unsafe_retry(
+        bool afterUpload
+    )
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        Func<Task> fail = () =>
+            throw new InvalidOperationException("private diagnostic payload must not be exposed");
+        if (afterUpload)
+            x.Vendor.DuringUpload = fail;
+        else
+            x.Vendor.DuringDownload = fail;
+        var row = await x.Ok(await x.Send(run));
+        Assert.Equal(afterUpload ? "uncertain" : "failed", row.S("status"));
+        Assert.Equal(afterUpload ? "RedEye upload" : "source download", row.S("phase"));
+        Assert.NotEmpty(row.S("reference"));
+        Assert.DoesNotContain("private diagnostic", row.ToJsonString());
+        Assert.Equal(afterUpload ? 1 : 0, x.Vendor.Uploads);
+        if (afterUpload)
+            Assert.Equal(HttpStatusCode.Conflict, (await x.Send(run)).StatusCode);
+    }
+
+    [Fact]
+    public async Task History_identifies_an_active_request_without_starting_another_copy()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        x.Vendor.DuringDownload = async () =>
+        {
+            entered.SetResult();
+            await release.Task;
+        };
+        var copy = x.Send(run);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            var history = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+            Assert.True(history!["runs"]![0].B("active"));
+        }
+        finally
+        {
+            release.SetResult();
+        }
+        Assert.Equal("completed", (await x.Ok(await copy)).S("status"));
+        var completed = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+        Assert.False(completed!["runs"]![0].B("active"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Unexpected_preflight_error_returns_json_not_an_empty_production_response()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.InventoryCrash = true;
+        var response = await x.Send(run);
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        var error = Assert.IsType<JsonObject>(
+            await response.Content.ReadFromJsonAsync<JsonObject>()
+        );
+        Assert.NotEmpty(error.S("reference"));
+        Assert.Contains("Refresh transfer history", error.S("detail"));
+        Assert.DoesNotContain("private infrastructure", error.ToJsonString());
+        Assert.Equal(0, x.Vendor.Uploads);
     }
 }

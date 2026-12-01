@@ -1,3 +1,5 @@
+> v0.21.1 fixes empty transfer responses and exposes unresolved status. See the [transfer response recovery notes](FILE_TRANSFERS.md#v0211--interruptedempty-response-fix-1-december-2026). Inspect the existing batch before copying again.
+
 > v0.21.0 adds the [Autodesk → RedEye file transfer UAT workflow](FILE_TRANSFERS.md). Execution is disabled until `Orbit__EnableFileTransfers=true`; live acceptance is pending.
 
 > v0.20.0 adds optional [whole-folder and recursive comparisons](FOLDER_COMPARISONS.md), alongside the existing bounded sample mode. Follow that checklist for the new workflow.
