@@ -1,15 +1,15 @@
-# Latest manual Azure UAT package: v0.21.1
+# Latest manual Azure UAT package: v0.21.2
 
-Download **[ORBIT-UAT-0.21.1-dotnet10-win-x86.zip](ORBIT-UAT-0.21.1-dotnet10-win-x86.zip)** using **Download raw file** or **View raw** while signed in. Repository-wide Code → Download ZIP is source code, not a deployment package.
+Download **[ORBIT-UAT-0.21.2-dotnet10-win-x86.zip](ORBIT-UAT-0.21.2-dotnet10-win-x86.zip)** using **Download raw file** or **View raw** while signed in. Repository-wide Code → Download ZIP is source code, not a deployment package.
 
-Source `e6a7694ec3a692ee3ea22a088a1db5b3a9a98786`: self-contained ASP.NET Core 10, Windows x86. Fixes the transfer portal's unconditional JSON parsing: empty/non-JSON server or gateway responses now show a useful HTTP error, reload transfer history, clear confirmation and never retry an upload automatically. If history is unavailable, stale copy controls are removed. Active requests stay blocked. File statuses are shown in batch summaries, and unresolved latest batches open automatically. Unexpected server failures record safe phase/reference diagnostics and pre/post-upload outcomes.
+Source `5060935d9c229ab30fc5a331672ea75e8c7ef108`: self-contained ASP.NET Core 10, Windows x86. Corrects the RedEye duplicate-check parser: the published hash-list property is optional, so empty response objects and absent/null lists are accepted, alongside validated wrapped/direct hash arrays. Every returned hash must match a requested SHA-256 or MD5 hash. Error/ambiguous payloads still stop before upload and now show value-free response-shape diagnostics in the portal. Duplicate checking is not bypassed.
 
-**86 native tests** and three browser workflows passed using simulated services. The original live transfer's underlying cause remains unconfirmed. This patch improves error handling and exposes the recorded outcome; it does not claim the original file was copied or failed.
+**98 native tests** and both transfer browser workflows passed using simulated services. Customer UAT confirmed the previous failures occurred at the duplicate check before upload. The actual live response payload was not accessible; live retry verification remains pending.
 
-Upload through the existing Kudu ZIP deployment, restart and confirm `/api/health` reports **0.21.1**. Preserve all existing settings, including `Orbit__EnableFileTransfers`, encryption key, data path and key ring. Open **Transfers → Refresh history** and inspect the existing batch before making another copy. Report its status, phase and reference if blocked; no credentials or document contents are needed.
+Deploy through the existing Kudu ZIP process, restart and confirm `/api/health` shows **0.21.2**. Retain all existing settings, encryption key, data, key ring and `Orbit__EnableFileTransfers` value. Hard-refresh the browser, open Transfers, review the existing Not uploaded batch and confirm a retry. If expired, prepare a fresh preview. If blocked, copy the visible message/response shape and phase; no terminal or vendor API access is required.
 
-[Transfer setup and response recovery notes](../docs/FILE_TRANSFERS.md).
+[Transfer instructions and compatibility notes](../docs/FILE_TRANSFERS.md).
 
-SHA-256: `f20f335b4081b637b09a472c2b200caa18ff4429fc1c1b6338eb41d0a7069a85`.
+SHA-256: `dbbd4a13f5004923c8657d9551e493f97b177f64350840d888357d6dcf7de161`.
 
 Previous packages remain in Git history. This directory contains the current package.
