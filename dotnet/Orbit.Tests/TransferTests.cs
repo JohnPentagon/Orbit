@@ -23,6 +23,7 @@ public sealed class TransferTransport : HttpMessageHandler
     public bool BadReadback;
     public bool OversizedSource;
     public bool InventoryCrash;
+    public string? DuplicateResponse;
     public bool FailGroups;
     public Func<Task>? DuringDownload;
     public Func<Task>? DuringUpload;
@@ -171,6 +172,8 @@ public sealed class TransferTransport : HttpMessageHandler
             return Json(new JsonArray(new JsonObject { ["id"] = 7, ["name"] = "Civil drawings" }));
         if (path == "/api/v2/files/exist")
         {
+            if (DuplicateResponse != null)
+                return Json(JsonNode.Parse(DuplicateResponse)!);
             var p = await request.Content!.ReadFromJsonAsync<JsonObject>(ct);
             return Json(
                 new JsonObject
@@ -888,5 +891,61 @@ public sealed class TransferTests
         Assert.Contains("Refresh transfer history", error.S("detail"));
         Assert.DoesNotContain("private infrastructure", error.ToJsonString());
         Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"items\":null}")]
+    [InlineData("{\"Items\":[]}")]
+    [InlineData("{\"items\":[]}")]
+    [InlineData("[]")]
+    public async Task Empty_duplicate_result_variants_allow_one_verified_upload(string response)
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.DuplicateResponse = response;
+        Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+        Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData("{\"error\":\"private vendor message\"}")]
+    [InlineData("{\"items\":[],\"error\":\"private vendor message\"}")]
+    [InlineData("{\"items\":false}")]
+    [InlineData("{\"hashes\":[]}")]
+    [InlineData("{\"items\":[\"private unexpected hash\"]}")]
+    [InlineData("{\"items\":[123]}")]
+    public async Task Ambiguous_duplicate_results_stop_before_upload_and_report_only_shape(
+        string response
+    )
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.DuplicateResponse = response;
+        var result = await x.Ok(await x.Send(run));
+        Assert.Equal("failed", result.S("status"));
+        Assert.Equal("destination duplicate check", result.S("phase"));
+        Assert.Contains("Response shape:", result.S("message"));
+        Assert.DoesNotContain("private", result.S("message"));
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public void Existing_hashes_are_recognised_in_both_envelopes_and_letter_cases()
+    {
+        var sha = new string('a', 64);
+        var md5 = new string('b', 32);
+        Assert.True(TransferVendor.ExistingHashes(new JsonArray(sha.ToUpperInvariant()), sha, md5));
+        Assert.True(
+            TransferVendor.ExistingHashes(
+                new JsonObject { ["items"] = new JsonArray(md5.ToUpperInvariant()) },
+                sha,
+                md5
+            )
+        );
     }
 }

@@ -92,3 +92,17 @@ Unexpected server errors now return structured diagnostics. File-level failures 
 For the reported live failure, the underlying vendor/server cause remains unconfirmed. Deploy v0.21.1, keep existing settings/data, open Transfers and select Refresh history. Inspect the existing batch before preparing another copy. If still blocked, report the visible status, “Stopped at” phase and reference only; no keys or document metadata are needed.
 
 Additional automated checks cover empty HTTP 500/200 responses, HTML gateway errors, connection loss, active requests, unavailable history, unexpected exceptions before/after upload and absence of automatic upload retries. Customer live verification is pending.
+
+## v0.21.2 — optional RedEye duplicate-result list (1 December 2026)
+
+Customer UAT confirmed both selected files stopped at **destination duplicate check**, before any upload, with “RedEye duplicate-check response is unsupported.” No terminal or direct vendor-response access is required to continue testing.
+
+The published `FileHashesResp.items` property is optional. The previous parser incorrectly required an array at that property even for an empty result. The compatibility parser now accepts an empty object, an absent/null list in an otherwise empty `items` envelope, a typed `items` hash list (case-insensitive field name), or a direct typed hash array. Every returned hash must match one of the requested SHA-256/MD5 hashes; hash letter case is normalised for comparison. Error envelopes, unknown wrappers, booleans, malformed lists and unexpected hashes still stop before upload. Duplicate prevention is not bypassed.
+
+If the live response has another shape, the portal now reports only its structure, for example `object{data=array(0)}`. No raw payload, error text, hash values or credentials are echoed. This lets the next compatibility issue be diagnosed entirely from the portal.
+
+The exact live payload was not accessible during development; the supported variants were tested with simulated vendor responses. Deploy v0.21.2, preserve all settings/data, refresh the page and retry the existing **Not uploaded** items through Review this batch. If the preview expired, load the source files and prepare a new preview. Inspect the new outcome before further retries.
+
+- [ ] Customer: repeat a previously blocked nonduplicate test file and verify the destination upload/read-back.
+- [ ] Customer: copy identical content again and confirm the duplicate policy skips/stops it without uploading.
+- [ ] If still blocked: report the visible response shape and phase; no terminal or API key is needed.

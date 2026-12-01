@@ -281,12 +281,86 @@ public sealed class TransferVendor(
             JsonContent.Create(new { hashes = new[] { sha256, md5 } }),
             ct
         );
-        var items =
-            (result as JsonObject)?["items"] as JsonArray
-            ?? throw new ApiException(502, "RedEye duplicate-check response is unsupported.");
-        if (items.Any(i => i?.ToString() != sha256 && i?.ToString() != md5))
-            throw new ApiException(502, "RedEye returned an unexpected duplicate hash.");
+        return ExistingHashes(result, sha256, md5);
+    }
+
+    public static bool ExistingHashes(JsonNode result, string sha256, string md5)
+    {
+        // FileHashesResp.items is optional in RedEye's published schema.
+        // Accept only an unambiguous hash list or empty response object, never an error envelope.
+        JsonArray? items = result as JsonArray;
+        if (result is JsonObject envelope)
+        {
+            if (envelope.Count == 0)
+                return false;
+            if (
+                envelope.Count == 1
+                && string.Equals(envelope.First().Key, "items", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                var value = envelope.First().Value;
+                if (value == null)
+                    return false;
+                items = value as JsonArray;
+            }
+        }
+        if (items == null)
+            throw new ApiException(
+                502,
+                "RedEye duplicate-check response is unsupported. Response shape: "
+                    + ResponseShape(result)
+                    + ". No upload was sent."
+            );
+        if (
+            items.Count > 2
+            || items.Any(i =>
+                i is not JsonValue value
+                || !value.TryGetValue<string>(out var hash)
+                || !string.Equals(hash, sha256, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(hash, md5, StringComparison.OrdinalIgnoreCase)
+            )
+        )
+            throw new ApiException(
+                502,
+                "RedEye duplicate-check returned an unexpected hash list. Response shape: "
+                    + ResponseShape(result)
+                    + ". No upload was sent."
+            );
         return items.Count > 0;
+    }
+
+    static string ResponseShape(JsonNode? node)
+    {
+        string Kind(JsonNode? n) =>
+            n switch
+            {
+                null => "null",
+                JsonArray a => "array(" + a.Count + ")",
+                JsonObject o => "object(" + o.Count + " fields)",
+                JsonValue v when v.TryGetValue<string>(out _) => "string",
+                _ => "scalar",
+            };
+        if (node is not JsonObject obj)
+            return Kind(node);
+        var known = new[]
+        {
+            "items",
+            "hashes",
+            "data",
+            "results",
+            "result",
+            "error",
+            "errors",
+            "message",
+            "code",
+            "status",
+            "success",
+        };
+        var fields = known.Where(obj.ContainsKey).Select(k => k + "=" + Kind(obj[k])).ToList();
+        var other = obj.Count - fields.Count;
+        if (other > 0)
+            fields.Add(other + " other fields");
+        return "object{" + string.Join(", ", fields) + "}";
     }
 
     public async Task Assign(Record target, long artefact, JsonArray groups, CancellationToken ct)
