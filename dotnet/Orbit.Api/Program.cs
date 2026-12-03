@@ -141,7 +141,7 @@ builder
     .Services.AddHttpClient("vendor", c =>
     {
         c.Timeout = TimeSpan.FromSeconds(25);
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.22.3");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.22.4");
     })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<ConnectorService>();
@@ -149,7 +149,7 @@ builder
     .Services.AddHttpClient("transfer", c =>
     {
         c.Timeout = TimeSpan.FromSeconds(120);
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.22.3");
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("ORBIT/0.22.4");
     })
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Logging.AddFilter("System.Net.Http.HttpClient.transfer", LogLevel.None);
@@ -288,7 +288,7 @@ app.MapGet("/api/health", () => new
     {
         status = "ok",
         mode = "hosted-workspace",
-        version = "0.22.3",
+        version = "0.22.4",
         runtime = "ASP.NET Core 10",
     });
 app.MapGet("/api/readiness", async (OrbitDb db) =>

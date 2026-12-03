@@ -126,39 +126,40 @@ public sealed class TransferVendor(
             try
             {
                 var raw = await Limited(response.Content, 16384, ct);
-                if (JsonNode.Parse(raw) is JsonObject error)
+                JsonNode? parsed = null;
+                try
+                {
+                    parsed = JsonNode.Parse(raw);
+                }
+                catch (System.Text.Json.JsonException) { }
+                if (parsed is JsonObject error)
                 {
                     returnedArtefact = error.N(
                         "artefact_id",
                         (error["artefact"] as JsonObject).N("id")
                     );
-                    var parts = new[] { "title", "error", "message" }
-                        .Select(k => error.S(k))
-                        .Where(v => v.Length > 0)
-                        .Distinct();
-                    explanation = string.Join(" · ", parts);
-                    explanation = explanation.Replace(
-                        secret,
-                        "[credential-removed]",
-                        StringComparison.OrdinalIgnoreCase
-                    );
-                    explanation = Regex.Replace(
-                        explanation,
-                        @"https?://[^\s<>""']+",
-                        "[URL removed]",
-                        RegexOptions.IgnoreCase
-                    );
-                    explanation = Regex.Replace(
-                        explanation,
-                        @"(?i)Bearer\s+[^\s,;""']+",
-                        "Bearer [credential-removed]"
-                    );
-                    explanation = new string(
-                        explanation.Where(c => !char.IsControl(c) || c == ' ').ToArray()
-                    );
-                    if (explanation.Length > 1200)
-                        explanation = explanation[..1200] + "…";
+                    explanation = ValidationText(error);
                 }
+                else if (parsed is JsonArray || parsed is JsonValue)
+                    explanation = ValidationText(parsed);
+                else if (
+                    response.Content.Headers.ContentType?.MediaType == "text/plain"
+                    && !Encoding.UTF8.GetString(raw).TrimStart().StartsWith("<")
+                )
+                    explanation = Encoding.UTF8.GetString(raw);
+                explanation = SanitizeValidation(explanation, secret);
+                if (explanation.Length == 0)
+                    explanation =
+                        "No readable validation message. Response format: "
+                        + (
+                            parsed is JsonObject ? "JSON object"
+                            : parsed is JsonArray ? "JSON array"
+                            : raw.Length == 0 ? "empty body"
+                            : "unrecognised body"
+                        )
+                        + "; "
+                        + raw.Length
+                        + " bytes";
             }
             catch (Exception e) when (e is System.Text.Json.JsonException or ApiException) { }
             throw new VendorTransferException(
@@ -175,6 +176,68 @@ public sealed class TransferVendor(
         }
         return JsonNode.Parse(await Limited(response.Content, 1_048_576, ct))
             ?? throw new ApiException(502, "RedEye returned no transfer result.");
+    }
+
+    static string ValidationText(JsonNode? node, int depth = 0, bool values = false)
+    {
+        if (depth > 5 || node == null)
+            return "";
+        if (node is JsonValue value)
+            return value.TryGetValue<string>(out var text) ? text : "";
+        if (node is JsonArray list)
+            return string.Join(
+                " · ",
+                list.Take(12).Select(n => ValidationText(n, depth + 1, values))
+            );
+        if (node is not JsonObject obj)
+            return "";
+        var keys = new[]
+        {
+            "title",
+            "error",
+            "message",
+            "detail",
+            "description",
+            "errors",
+            "validationErrors",
+            "validation_errors",
+            "details",
+        };
+        return string.Join(
+            " · ",
+            obj.Where(p => values || keys.Contains(p.Key, StringComparer.OrdinalIgnoreCase))
+                .Take(12)
+                .Select(p =>
+                    ValidationText(
+                        p.Value,
+                        depth + 1,
+                        values
+                            || p.Key.Equals("errors", StringComparison.OrdinalIgnoreCase)
+                            || p.Key.Contains("validation", StringComparison.OrdinalIgnoreCase)
+                    )
+                )
+                .Where(t => t.Length > 0)
+                .Distinct()
+        );
+    }
+
+    static string SanitizeValidation(string text, string secret)
+    {
+        text = text.Replace(secret, "[credential-removed]", StringComparison.OrdinalIgnoreCase);
+        text = Regex.Replace(
+            text,
+            @"https?://[^\s<>""']+",
+            "[URL removed]",
+            RegexOptions.IgnoreCase
+        );
+        text = Regex.Replace(text, @"(?i)Bearer\s+[^\s,;""']+", "Bearer [credential-removed]");
+        text = Regex.Replace(
+            text,
+            @"(?i)(api[-_ ]?key|access[-_ ]?token|client[-_ ]?secret|authorization)\s*[=:]\s*[^\s,;]+",
+            "$1=[credential-removed]"
+        );
+        text = new string(text.Where(c => !char.IsControl(c)).ToArray());
+        return text.Length > 1200 ? text[..1200] + "…" : text;
     }
 
     public async Task<JsonObject> Inventory(Record target, CancellationToken ct)

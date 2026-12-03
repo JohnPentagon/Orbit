@@ -18,6 +18,8 @@ public sealed class TransferTransport : HttpMessageHandler
     public int Assignments;
     public bool LostUploadResponse;
     public int RejectUploadStatus;
+    public string? RejectionBody;
+    public string RejectionContentType = "application/json";
     public bool RejectWithArtefact;
     public bool Duplicate;
     public bool BadStorage;
@@ -201,9 +203,10 @@ public sealed class TransferTransport : HttpMessageHandler
                 return new((HttpStatusCode)RejectUploadStatus)
                 {
                     Content = new StringContent(
-                        "{\"title\":\"Bad Request\",\"error\":\"Missing DRAWING_NUM; redeye-fixture-key; https://private.s3.amazonaws.com/a?X-Amz-Signature=secret\"}",
+                        RejectionBody
+                            ?? "{\"title\":\"Bad Request\",\"error\":\"Missing DRAWING_NUM; redeye-fixture-key; https://private.s3.amazonaws.com/a?X-Amz-Signature=secret\"}",
                         Encoding.UTF8,
-                        "application/json"
+                        RejectionContentType
                     ),
                 };
             if (DuringUpload != null)
@@ -1147,6 +1150,46 @@ public sealed class TransferTests
         Assert.Equal("Plan", run["items"]![0]!["identity"].S("number"));
         Assert.Equal("Civil", run["items"]![0]!["identity"].S("title"));
         Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData(
+        "{\"detail\":\"Workflow invalid redeye-fixture-key\"}",
+        "application/json",
+        "Workflow invalid"
+    )]
+    [InlineData(
+        "{\"errors\":{\"workflow\":[\"Workflow invalid redeye-fixture-key\"]}}",
+        "application/json",
+        "Workflow invalid"
+    )]
+    [InlineData(
+        "[\"Workflow invalid redeye-fixture-key\"]",
+        "application/json",
+        "Workflow invalid"
+    )]
+    [InlineData("Workflow invalid redeye-fixture-key", "text/plain", "Workflow invalid")]
+    [InlineData("<html>private-rejection-body</html>", "text/html", "unrecognised body")]
+    [InlineData("{}", "application/json", "JSON object")]
+    [InlineData("", "application/json", "empty body")]
+    public async Task Upload_rejections_explain_supported_formats_without_exposing_credentials_or_html(
+        string body,
+        string contentType,
+        string expected
+    )
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var run = await x.Preview();
+        x.Vendor.RejectUploadStatus = 400;
+        x.Vendor.RejectionBody = body;
+        x.Vendor.RejectionContentType = contentType;
+        var result = await x.Ok(await x.Send(run));
+        Assert.Equal("uncertain", result.S("status"));
+        Assert.Contains(expected, result.S("message"));
+        Assert.DoesNotContain("redeye-fixture-key", result.S("message"));
+        Assert.DoesNotContain("private-rejection-body", result.S("message"));
         Assert.Equal(1, x.Vendor.Uploads);
     }
 

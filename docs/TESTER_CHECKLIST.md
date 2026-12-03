@@ -1,3 +1,12 @@
+## v0.22.4 — RedEye upload rejection diagnostics
+
+- [ ] Reconcile the existing HTTP 400 attempt in RedEye using its existing rejection-review action; confirm absence only after checking.
+- [ ] After deploying v0.22.4, reload files and prepare a new approved one-file preview. Existing history cannot recover a response body that was not retained.
+- [ ] Confirm one copy and record its displayed result. Rejection messages now support detail/description, nested errors, arrays, JSON strings and plain text, with credential/URL redaction. Unreadable/empty responses report format and byte count; HTML is not displayed.
+- [ ] If the copy succeeds, verify its RedEye identity, revision, group, workflow and original file.
+
+Title extensions are allowed in this customer's configuration; do not change titles speculatively. No payload change or new-artifact-only guarantee is introduced. This release improves diagnosis, not proven live acceptance. No automatic upload retry.
+
 ## v0.22.3 — mapping source-scope selection
 
 - [ ] In Transfers, verify a profile saved for another source scope is marked “different source scope” and cannot be selected.

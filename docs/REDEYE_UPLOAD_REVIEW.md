@@ -1,3 +1,5 @@
+v0.22.4 adds bounded parsing for more vendor error formats (detail/description, nested validation errors, arrays and plain text). Empty/unreadable responses report format and byte count without exposing HTML or arbitrary JSON fields. Current API-key and URL redaction remains applied. The upload wire format is unchanged. The supplied utility and ORBIT both use binary multipart file plus JSON data; no discrepancy proving the HTTP 400 cause was established. Customer confirms title extensions are allowed. Previously discarded response bodies cannot be recovered from historical rows.
+
 # RedEye upload contract and ORBIT file path
 
 Reviewed against the public [RedEye Upload documentation](https://api.redeyedms.com/#redeye-dms-api-upload) and ORBIT source on 3 December 2026. This is a protocol/code review, not a successful live customer transfer test.
