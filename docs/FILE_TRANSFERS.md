@@ -1,3 +1,5 @@
+> v0.22.2: [RedEye upload/staging review](REDEYE_UPLOAD_REVIEW.md) verifies the documented transport and adds inline recovery controls. No staging folder or setting change is required; live bucket acceptance remains pending.
+
 # File transfers — v0.21.0 UAT
 
 ## Implemented direction

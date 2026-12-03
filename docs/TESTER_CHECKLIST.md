@@ -1,3 +1,5 @@
+> v0.22.2: [RedEye upload/staging review](REDEYE_UPLOAD_REVIEW.md) verifies the documented transport and adds inline recovery controls. No staging folder or setting change is required; live bucket acceptance remains pending.
+
 > v0.22.1 surfaces RedEye validation errors and adds guarded prior-attempt/HTTP 400 recovery. See [file transfer instructions](FILE_TRANSFERS.md). No settings change is required; live acceptance remains pending.
 
 > v0.22.0 adds explicit upload-rule group/workflow/identity choices and guided expired-preview recovery. See [file transfer instructions](FILE_TRANSFERS.md). Live acceptance remains pending.
