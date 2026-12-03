@@ -22,6 +22,9 @@ public sealed class TransferTransport : HttpMessageHandler
     public bool Duplicate;
     public bool BadStorage;
     public bool ChangedVersion;
+    public string MeridianContent = "normal";
+    public bool MeridianFileMissing;
+    public int MeridianDownloads;
     public bool BadReadback;
     public bool OversizedSource;
     public bool InventoryCrash;
@@ -67,6 +70,51 @@ public sealed class TransferTransport : HttpMessageHandler
                     BadReadback && path == "/destination.bin" ? [1, 2, 3] : Bytes
                 ),
             };
+        }
+        if (u.Host == "meridian.example.com")
+        {
+            Assert.Equal("https", u.Scheme);
+            Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("orbit-test:credential")), request.Headers.GetValues("Authorization").Single());
+            if (path == "/BCEnterprise/api/GetDocuments.ashx")
+            {
+                var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(u.Query);
+                Assert.Equal("DOC_RELEASED", query["VIEWID"].ToString());
+                Assert.Equal("released", query["DOCFILTER"].ToString());
+                Assert.Equal("25", query["PAGESIZE"].ToString());
+                Assert.Equal("Custom.Discipline", query["pn"].ToString());
+                var host = MeridianContent == "foreign" ? "example.net" : u.Host;
+                var protocol = MeridianContent == "http" ? "http" : "https";
+                var content = MeridianContent == "rendition" ? "Rendition" : "RevisionContent";
+                var link = MeridianFileMissing ? "" :
+                    $"{protocol}://{host}/bcenterpriseex/download?ViewID=DOC_RELEASED&RevID=12025&CT={content}";
+                return Json(new JsonObject
+                {
+                    ["PageIndex"] = 0,
+                    ["ActualCount"] = 1,
+                    ["Documents"] = new JsonArray(new JsonObject
+                    {
+                        ["GlobalID"] = "document-one",
+                        ["RevisionGlobalID"] = ChangedVersion ? "version-B" : "version-A",
+                        ["RevisionNumber"] = ChangedVersion ? "B" : "A",
+                        ["Name"] = "Plan.pdf",
+                        ["DownloadUrlSource"] = link,
+                        ["DownloadUrl"] = "https://meridian.example.com/unrequested-rendition",
+                        ["Properties"] = new JsonArray(new JsonObject
+                        {
+                            ["Name"] = "Custom.Discipline",
+                            ["Value"] = "Civil",
+                        }),
+                    }),
+                });
+            }
+            Assert.Equal("/bcenterpriseex/download", path);
+            Assert.Equal("?ViewID=DOC_RELEASED&RevID=12025&CT=RevisionContent", u.Query);
+            MeridianDownloads++;
+            if (MeridianContent == "redirect")
+                return new(HttpStatusCode.Redirect) { Headers = { Location = new Uri("https://example.net/") } };
+            if (MeridianContent == "html")
+                return new(HttpStatusCode.OK) { Content = new StringContent("<html>Sign in</html>", Encoding.UTF8, "text/html") };
+            return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes) };
         }
         Assert.Equal("https", u.Scheme);
         Assert.Equal(
@@ -327,6 +375,7 @@ public sealed class TransferScenario : IAsyncDisposable
                         new Dictionary<string, string?>
                         {
                             ["Orbit:EnableFileTransfers"] = enabled.ToString(),
+                            ["Orbit:AllowedApiOrigins"] = "https://meridian.example.com",
                         }
                     )
             );
@@ -384,6 +433,24 @@ public sealed class TransferScenario : IAsyncDisposable
             );
             r.Secret = cipher.Protect(id == "source" ? "aps-fixture-token" : "redeye-fixture-key");
         }
+        var meridian = db.Add(Tenant, "uat-project", "connection", "meridian", new()
+        {
+            ["kind"] = "additional",
+            ["provider"] = "meridian",
+            ["name"] = "Meridian Explorer test",
+            ["configuration"] = new JsonObject
+            {
+                ["base_url"] = "https://meridian.example.com/BCEnterprise",
+                ["view_id"] = "DOC_RELEASED",
+                ["filter_name"] = "released",
+                ["property_names"] = new JsonArray("Custom.Discipline"),
+                ["vendor_settings_confirmed"] = true,
+                ["approved_test_access"] = true,
+                ["evidence_note"] = "Simulated publish view",
+                ["auth_mode"] = "basic",
+            },
+        });
+        meridian.Secret = cipher.Protect("orbit-test:credential");
         db.Add(
             Tenant,
             "uat-project",
@@ -421,6 +488,16 @@ public sealed class TransferScenario : IAsyncDisposable
             ["group_map"] = new JsonObject { ["Civil"] = 7 },
             ["metadata"] = new JsonObject { ["Discipline"] = "Civil" },
         };
+
+    public async Task<(JsonObject Sample, JsonObject Body)> MeridianSource()
+    {
+        var sample = await Ok(await Client.PostAsJsonAsync(Root + "/sources/meridian", new {}));
+        var body = Body();
+        body["source_id"] = "meridian";
+        body["sample_id"] = sample.S("id");
+        body["file_ids"] = new JsonArray("document-one");
+        return (sample, body);
+    }
 
     public async Task<JsonObject> Ok(HttpResponseMessage r)
     {
@@ -465,6 +542,94 @@ public sealed class TransferScenario : IAsyncDisposable
 
 public sealed class TransferTests
 {
+    [Fact]
+    public async Task Meridian_copy_pins_native_revision_and_verifies_RedEye_without_retaining_the_link()
+    {
+        await using var s = new TransferScenario();
+        await s.Initialise();
+        var (sample, body) = await s.MeridianSource();
+        Assert.Equal("A", sample["files"]![0].S("revision"));
+        Assert.DoesNotContain("RevisionContent", sample.ToJsonString());
+        var run = await s.Preview(body);
+        Assert.Equal("version-A", run["items"]![0].S("source_version"));
+        Assert.Equal("A", run["items"]![0].S("source_revision"));
+        Assert.Equal(0, s.Vendor.MeridianDownloads);
+        Assert.Equal(0, s.Vendor.Uploads);
+        var item = await s.Ok(await s.Send(run));
+        Assert.Equal("completed", item.S("status"));
+        Assert.Equal(1, s.Vendor.MeridianDownloads);
+        Assert.Equal(1, s.Vendor.Uploads);
+        Assert.DoesNotContain("meridian.example.com", item.ToJsonString());
+        await s.Db(async db =>
+        {
+            var record = await db.Find(TransferScenario.Tenant, "uat-project", "transfer", run.S("id"));
+            Assert.DoesNotContain("RevisionContent", record!.Data().ToJsonString());
+            Assert.DoesNotContain("orbit-test:credential", record.Data().ToJsonString());
+        });
+    }
+
+    [Fact]
+    public async Task Changed_Meridian_revision_requires_review_before_copy()
+    {
+        await using var s = new TransferScenario();
+        await s.Initialise();
+        var (_, body) = await s.MeridianSource();
+        var run = await s.Preview(body);
+        s.Vendor.ChangedVersion = true;
+        using var stalePreview = await s.Client.PostAsJsonAsync(TransferScenario.Root + "/preview", body);
+        Assert.Equal(HttpStatusCode.Conflict, stalePreview.StatusCode);
+        var item = await s.Ok(await s.Send(run));
+        Assert.Equal("failed", item.S("status"));
+        Assert.Equal("source version check", item.S("phase"));
+        Assert.Equal(0, s.Vendor.MeridianDownloads);
+        Assert.Equal(0, s.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData("http")]
+    [InlineData("foreign")]
+    [InlineData("rendition")]
+    public async Task Meridian_unsafe_link_is_never_followed(string kind)
+    {
+        await using var s = new TransferScenario();
+        await s.Initialise();
+        s.Vendor.MeridianContent = kind;
+        var (_, body) = await s.MeridianSource();
+        using var result = await s.Client.PostAsJsonAsync(TransferScenario.Root + "/preview", body);
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        Assert.Equal(0, s.Vendor.MeridianDownloads);
+        Assert.Equal(0, s.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData("redirect")]
+    [InlineData("html")]
+    public async Task Meridian_download_failures_do_not_submit_RedEye_uploads(string kind)
+    {
+        await using var s = new TransferScenario();
+        await s.Initialise();
+        var (_, body) = await s.MeridianSource();
+        var run = await s.Preview(body);
+        s.Vendor.MeridianContent = kind;
+        var item = await s.Ok(await s.Send(run));
+        Assert.Equal("failed", item.S("status"));
+        Assert.Equal("source download", item.S("phase"));
+        Assert.Equal(1, s.Vendor.MeridianDownloads);
+        Assert.Equal(0, s.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Meridian_never_offers_a_rendition_when_original_is_missing()
+    {
+        await using var s = new TransferScenario();
+        await s.Initialise();
+        s.Vendor.MeridianFileMissing = true;
+        var (sample, _) = await s.MeridianSource();
+        Assert.Empty(sample["files"]!.AsArray());
+        Assert.Equal(0, s.Vendor.MeridianDownloads);
+        Assert.Equal(0, s.Vendor.Uploads);
+    }
+
     [Theory]
     [InlineData("flat")]
     [InlineData("path_metadata")]

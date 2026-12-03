@@ -167,3 +167,7 @@ Customer acceptance:
 Automated tests simulate a RedEye rejection; they do not identify the actual missing/invalid field in the live bucket. Live payload correction and successful upload remain pending.
 
 In this UAT exchange, the owner confirmed that **Use DRAWING_NUM / DRAWING_TITLE** had been unticked while TARGET_GROUP remained checked. That disables alias translation for core number/title mappings; it does not remove explicit canonical keys supplied separately. The preview must be inspected for actual keys/values. Re-enable the convention when using the supplied add-in's bucket rules, and supply a mapping or single-file constants; ticking the option alone does not generate identity values. The actual HTTP 400 field-level cause still requires RedEye's validation detail.
+
+## v0.23.0: Meridian Enterprise handover
+
+[Meridian Explorer → RedEye and the reviewed RedEye → PowerWeb ZIP](MERIDIAN_REDEYE_TRANSFERS.md) cover the hosted portal handover and first live acceptance checks. The reverse ZIP is not a Meridian write.

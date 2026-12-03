@@ -51,10 +51,8 @@ public sealed class ConnectorService(
         return uri;
     }
 
-    public async Task<JsonNode> Get(Uri uri, Record? profile = null, CancellationToken ct = default)
+    void Authenticate(HttpRequestMessage request, Record? profile)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        request.Headers.Accept.Add(new("application/json"));
         if (profile != null)
         {
             if (profile.Data().S("provider") == "forma")
@@ -91,6 +89,41 @@ public sealed class ConnectorService(
                 throw new ApiException(422, "Invalid authentication header or credential.");
             request.Headers.Add(header, (prefix.Length > 0 ? prefix + " " : "") + secret);
         }
+    }
+
+    internal async Task<byte[]> GetMeridianOriginal(Uri uri, Record profile, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        Authenticate(request, profile);
+        using var response = await factory
+            .CreateClient("transfer")
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        var media = response.Content.Headers.ContentType?.MediaType;
+        if (
+            response.StatusCode != HttpStatusCode.OK
+            || response.Content.Headers.ContentRange != null
+            || media is "text/html" or "application/xhtml+xml"
+        )
+            throw new ApiException(502, "Meridian did not return the complete native file. Check download permission and service authentication.");
+        var bytes = await TransferVendor.Limited(response.Content, TransferVendor.MaxBytes, ct);
+        if (response.Content.Headers.ContentLength is long length && length != bytes.LongLength)
+            throw new ApiException(502, "Meridian returned an incomplete native file.");
+        var prefix = System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 512))
+            .TrimStart('﻿', ' ', '\t', '\r', '\n');
+        if (
+            bytes.Length == 0
+            || prefix.StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase)
+            || prefix.StartsWith("<html", StringComparison.OrdinalIgnoreCase)
+        )
+            throw new ApiException(502, "Meridian returned an empty response or a sign-in page, not a native file.");
+        return bytes;
+    }
+
+    public async Task<JsonNode> Get(Uri uri, Record? profile = null, CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Accept.Add(new("application/json"));
+        Authenticate(request, profile);
         using var response = await factory
             .CreateClient("vendor")
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -223,6 +256,8 @@ public sealed class ConnectorService(
         await db.SaveChangesAsync(CancellationToken.None);
     }
 
+    internal string Secret(Record r) => r.Secret == null ? "" : cipher.Unprotect(r.Secret);
+
     async Task<JsonObject> ReadCore(Record r, JsonObject body, CancellationToken ct)
     {
         var d = r.Data();
@@ -295,21 +330,18 @@ public sealed class ConnectorService(
         }
         else if (provider == "meridian")
         {
-            if (config.S("auth_mode") == "windows_integrated")
-                throw new ApiException(
-                    409,
-                    "Azure App Service cannot use your local Windows identity. Configure a supported service credential and private network route first."
-                );
-            path =
-                "/api/GetDocuments.ashx?VIEWID="
-                + Uri.EscapeDataString(config.Required("view_id"))
-                + "&DOCFILTER="
-                + Uri.EscapeDataString(config.S("filter_name"))
-                + "&PAGEINDEX=0&PAGESIZE=25";
-            if (config["property_names"] is JsonArray names && names.Count > 0)
-                path +=
-                    "&pn="
-                    + Uri.EscapeDataString(string.Join("|", names.Select(n => n!.ToString())));
+            var docs = await MeridianTransferSource.List(this, r, ct);
+            var meridianResources = new JsonArray(
+                docs.Take(25).Select(doc => (JsonNode)MeridianTransferSource.Resource(doc, Secret(r))).ToArray()
+            );
+            return new()
+            {
+                ["operation"] = op,
+                ["meridianResources"] = meridianResources,
+                ["returned"] = meridianResources.Count,
+                ["coverage"] = MeridianTransferSource.Coverage,
+                ["synthetic"] = false,
+            };
         }
         else if (provider == "procore")
             path = op switch
@@ -325,50 +357,6 @@ public sealed class ConnectorService(
                 "This provider adapter is not yet ported to .NET. No request was sent."
             );
         var data = await Get(new Uri(root + path), r, ct);
-        if (provider == "meridian")
-        {
-            var docs = Collection(data, "Documents");
-            var meridianResources = new JsonArray();
-            foreach (var doc in docs.Take(25))
-            {
-                var props = new JsonObject();
-                foreach (var prop in doc!["Properties"]?.AsArray() ?? new JsonArray())
-                {
-                    if (prop == null || prop["Value"] is JsonObject or JsonArray)
-                        throw new ApiException(502, "Unexpected Meridian property contract.");
-                    props[prop.Required("Name")] = prop["Value"]?.DeepClone();
-                }
-                var native = new JsonObject
-                {
-                    ["document_id"] = doc.Required("GlobalID"),
-                    ["version_id"] = doc.Required("RevisionGlobalID"),
-                    ["name"] = doc.Required("Name"),
-                    ["revision"] = doc["RevisionNumber"]?.DeepClone(),
-                    ["properties"] = props,
-                };
-                meridianResources.Add(
-                    new JsonObject
-                    {
-                        ["id"] = native["document_id"]!.DeepClone(),
-                        ["label"] = native["name"]!.DeepClone(),
-                        ["kind"] = "document",
-                        ["fields"] = Flatten(
-                            native,
-                            secret: r.Secret == null ? "" : cipher.Unprotect(r.Secret)
-                        ),
-                    }
-                );
-            }
-            return new()
-            {
-                ["operation"] = op,
-                ["meridianResources"] = meridianResources,
-                ["returned"] = meridianResources.Count,
-                ["coverage"] =
-                    "First bounded Meridian Explorer view response; completeness is not established.",
-                ["synthetic"] = false,
-            };
-        }
         var rows = Collection(data, "data", op, "results");
         var resources = new JsonArray();
         foreach (var item in rows.Take(25))

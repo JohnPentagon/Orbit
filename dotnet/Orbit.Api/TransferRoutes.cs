@@ -47,13 +47,18 @@ public sealed class TransferRoutes(
         Operator(who);
         var a = await ConnectionRoutes.Scoped(db, who, project, source);
         var b = await ConnectionRoutes.Scoped(db, who, project, target);
-        if (a.Data().S("provider") != "forma" || b.Data().S("provider") != "redeye")
+        if (a.Data().S("provider") is not ("forma" or "meridian") || b.Data().S("provider") != "redeye")
             throw new ApiException(
                 422,
-                "This transfer direction supports Autodesk to RedEye only."
+                "This transfer supports Autodesk or Meridian Explorer as the source and RedEye as the destination."
             );
         if (sourceAccess)
-            AutodeskOAuth.FreshAccess(a);
+        {
+            if (a.Data().S("provider") == "meridian")
+                MeridianTransferSource.Connection(reader, a);
+            else
+                AutodeskOAuth.FreshAccess(a);
+        }
         TransferVendor.Root(b, reader);
         return (who, a, b);
     }
@@ -165,25 +170,48 @@ public sealed class TransferRoutes(
         var who = await Actor.Resolve(ctx, db, cfg);
         Operator(who);
         var a = await ConnectionRoutes.Scoped(db, who, project, source);
-        if (a.Data().S("provider") != "forma" || a.Data()["configuration"].S("folder").Length == 0)
+        var provider = a.Data().S("provider");
+        if (provider is not ("forma" or "meridian")
+            || provider == "forma" && a.Data()["configuration"].S("folder").Length == 0)
             throw new ApiException(
                 422,
-                "Choose an Autodesk connection with a saved folder/file scope."
+                "Choose an Autodesk connection with a saved scope or a Meridian Explorer connection."
             );
         var generation = a.Version;
-        var read = await reader.Read(a, new() { ["operation"] = "documents" }, ctx.RequestAborted);
+        JsonObject read;
+        JsonArray records;
+        if (provider == "meridian")
+        {
+            var docs = await MeridianTransferSource.List(reader, a, ctx.RequestAborted);
+            records = new JsonArray(docs
+                .Where(d => d.S("DownloadUrlSource").Length > 0)
+                .Select(d => (JsonNode)new JsonObject
+                {
+                    ["id"] = d.Required("GlobalID"),
+                    ["label"] = d.Required("Name"),
+                    ["version"] = d.Required("RevisionGlobalID"),
+                    ["revision"] = d.S("RevisionNumber"),
+                }).ToArray());
+            if (records.Select(r => r.S("id")).Distinct().Count() != records.Count)
+                throw new ApiException(409, "This Meridian view returned multiple rows for one document. Filter the view to one published revision per document.");
+            read = new() { ["coverage"] = MeridianTransferSource.Coverage };
+        }
+        else
+        {
+            read = await reader.Read(a, new() { ["operation"] = "documents" }, ctx.RequestAborted);
+            records = new JsonArray(
+                Array(read["resources"])
+                    .Where(r => r.S("kind") == "items")
+                    .Select(r => r!.DeepClone())
+                    .ToArray()
+            );
+        }
         db.ChangeTracker.Clear();
         who = await Actor.Resolve(ctx, db, cfg);
         Operator(who);
         a = await ConnectionRoutes.Scoped(db, who, project, source);
         if (a.Version != generation)
             throw new ApiException(409, "Source changed while loading files.");
-        var records = new JsonArray(
-            Array(read["resources"])
-                .Where(r => r.S("kind") == "items")
-                .Select(r => r!.DeepClone())
-                .ToArray()
-        );
         var id = Guid.NewGuid().ToString();
         db.Add(
             who.Tenant,
@@ -212,6 +240,7 @@ public sealed class TransferRoutes(
                                 ["id"] = r.S("id"),
                                 ["name"] = r.S("label"),
                                 ["path"] = r?["fields"].S("orbit.relative_path", r.S("label")),
+                                ["revision"] = r.S("revision"),
                             }
                     )
                     .ToArray()
@@ -247,6 +276,9 @@ public sealed class TransferRoutes(
             throw new ApiException(422, "Choose 1–10 distinct source files for this UAT batch.");
         var quality = body.S("quality_mode", "validate");
         var structure = body.S("structure", "flat");
+        var meridian = a.Data().S("provider") == "meridian";
+        if (meridian && structure != "flat")
+            throw new ApiException(422, "Meridian Explorer does not supply a folder tree. Choose a flat RedEye destination.");
         var type = body.S("artefact_type", "document");
         var conflict = body.S("conflict_policy", "skip");
         if (
@@ -295,11 +327,20 @@ public sealed class TransferRoutes(
             throw new ApiException(422, "Use at most 50 upload-rule metadata keys.");
         var groupMap = body["group_map"] as JsonObject ?? new();
         var rows = new JsonArray();
+        var meridianDocs = meridian
+            ? await MeridianTransferSource.List(reader, a, ctx.RequestAborted)
+            : [];
         foreach (var id in ids)
         {
             var file = Array(sample.Data()["records"]).FirstOrDefault(r => r.S("id") == id)
                 ?? throw new ApiException(422, "Choose files from the loaded source scope.");
-            var current = await vendor.Version(a, id, ctx.RequestAborted);
+            var current = meridian
+                ? MeridianTransferSource.Resolve(
+                    reader, a, MeridianTransferSource.Select(meridianDocs, id)
+                ).Snapshot
+                : await vendor.Version(a, id, ctx.RequestAborted);
+            if (meridian && file.S("version") != current.S("version"))
+                throw new ApiException(409, "The published Meridian revision changed. Reload the file list.");
             if (file.S("label") != current.S("name"))
                 throw new ApiException(409, "A source file name changed. Reload the file list.");
             var fields = current["fields"]!.DeepClone().AsObject();
@@ -487,6 +528,7 @@ public sealed class TransferRoutes(
                     ["path"] = path,
                     ["source"] = current.DeepClone(),
                     ["source_version"] = current.S("version"),
+                    ["source_revision"] = current.S("revision"),
                     ["source_size"] = current.N("size"),
                     ["name"] = current.S("name"),
                     ["payload"] = new JsonObject
@@ -637,14 +679,26 @@ public sealed class TransferRoutes(
             {
                 if (!reconcile)
                 {
-                    var version = await vendor.Version(a, row.Required("source_item"), ct);
+                    Uri? meridianDownload = null;
+                    JsonObject version;
+                    if (a.Data().S("provider") == "meridian")
+                    {
+                        var docs = await MeridianTransferSource.List(reader, a, ct);
+                        (version, meridianDownload) = MeridianTransferSource.Resolve(
+                            reader, a, MeridianTransferSource.Select(docs, row.Required("source_item"))
+                        );
+                    }
+                    else
+                        version = await vendor.Version(a, row.Required("source_item"), ct);
                     if (RedEyeRoutes.Digest(version) != RedEyeRoutes.Digest(row["source"]!))
                         throw new ApiException(
                             409,
                             "Source version or metadata changed. Prepare a new preview."
                         );
                     phase = "source download";
-                    var bytes = await vendor.Download(a, version.Required("storage", 3000), ct);
+                    var bytes = meridianDownload != null
+                        ? await reader.GetMeridianOriginal(meridianDownload, a, ct)
+                        : await vendor.Download(a, version.Required("storage", 3000), ct);
                     if (version.N("size") > 0 && bytes.LongLength != version.N("size"))
                         throw new ApiException(
                             502,
@@ -1022,9 +1076,9 @@ public sealed class TransferRoutes(
                 new
                 {
                     enabled = cfg.GetValue<bool>("Orbit:EnableFileTransfers"),
-                    direction = "Autodesk → RedEye",
+                    direction = "Autodesk or Meridian Explorer → RedEye",
                     connections = (await db.List(who.Tenant, project, "connection"))
-                        .Where(r => new[] { "forma", "redeye" }.Contains(r.Data().S("provider")))
+                        .Where(r => new[] { "forma", "meridian", "redeye" }.Contains(r.Data().S("provider")))
                         .Select(r => new
                         {
                             id = r.Id,
