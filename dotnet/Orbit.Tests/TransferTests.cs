@@ -657,6 +657,45 @@ public sealed class TransferTests
     }
 
     [Fact]
+    public async Task Transfer_profiles_expose_scope_mismatch_and_reject_before_upload()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        await x.Db(async db =>
+        {
+            db.Add(
+                TransferScenario.Tenant,
+                "uat-project",
+                "mapping",
+                "old-scope",
+                new()
+                {
+                    ["name"] = "Previous folder",
+                    ["source"] = new JsonObject
+                    {
+                        ["id"] = "source",
+                        ["scope"] = new JsonObject { ["folder_id"] = "old-folder" },
+                    },
+                    ["target"] = new JsonObject { ["id"] = "target" },
+                    ["rules"] = new JsonArray(),
+                }
+            );
+            await db.SaveChangesAsync();
+        });
+        var context = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+        Assert.False(context!["mappings"]![0]!["source_scope_matches"]!.GetValue<bool>());
+        var body = x.Body();
+        body["mapping_id"] = "old-scope";
+        var result = await x.Client.PostAsJsonAsync(TransferScenario.Root + "/preview", body);
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        Assert.Contains(
+            "different Autodesk source scope",
+            await result.Content.ReadAsStringAsync()
+        );
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
     public async Task Source_loading_is_bounded_to_saved_scope_and_history_contains_no_signed_links_or_secrets()
     {
         await using var x = new TransferScenario();

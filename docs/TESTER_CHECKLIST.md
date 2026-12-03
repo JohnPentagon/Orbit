@@ -1,3 +1,12 @@
+## v0.22.3 — mapping source-scope selection
+
+- [ ] In Transfers, verify a profile saved for another source scope is marked “different source scope” and cannot be selected.
+- [ ] Save a mapping profile for the current connection selection in Mappings, then refresh Transfers and prepare a one-file preview.
+- [ ] Verify current-scope mappings still apply their intended number/title and metadata values.
+- [ ] For a manual test, choose No mapped metadata and provide all bucket-required keys explicitly; confirm the preview before copying.
+
+A rejected preview sends no upload. A profile is tied to saved source configuration; changing that configuration does not silently retarget its rules. Restoring the original source selection is also supported. Live acceptance remains pending.
+
 > v0.22.2: [RedEye upload/staging review](REDEYE_UPLOAD_REVIEW.md) verifies the documented transport and adds inline recovery controls. No staging folder or setting change is required; live bucket acceptance remains pending.
 
 > v0.22.1 surfaces RedEye validation errors and adds guarded prior-attempt/HTTP 400 recovery. See [file transfer instructions](FILE_TRANSFERS.md). No settings change is required; live acceptance remains pending.

@@ -271,15 +271,15 @@ public sealed class TransferRoutes(
             mapping = await db.Find(who.Tenant, project, "mapping", mappingId)
                 ?? throw new ApiException(404, "Mapping unavailable.");
             var m = mapping.Data();
-            if (
-                m.B("deleted")
-                || m["source"].S("id") != a.Id
-                || m["target"].S("id") != b.Id
-                || !JsonNode.DeepEquals(m["source"]?["scope"], a.Data()["configuration"])
-            )
+            if (m.B("deleted") || m["source"].S("id") != a.Id || m["target"].S("id") != b.Id)
                 throw new ApiException(
                     409,
-                    "The profile source/destination or saved source scope does not match this transfer."
+                    "This mapping profile belongs to different connections or was deleted. Select a profile for the chosen Autodesk and RedEye connections. No upload was sent."
+                );
+            if (!JsonNode.DeepEquals(m["source"]?["scope"], a.Data()["configuration"]))
+                throw new ApiException(
+                    409,
+                    "This mapping profile was saved for a different Autodesk source scope. Open Mappings and save a profile for the current source selection, or restore the connection's original scope. For a manual one-file test, choose No mapped metadata and supply the required upload keys. No upload was sent."
                 );
             rules = m["rules"]!.DeepClone().AsArray();
             if (m["reference_version"] != null)
@@ -1018,12 +1018,13 @@ public sealed class TransferRoutes(
         {
             var who = await Actor.Resolve(ctx, db, cfg);
             await who.Project(db, project);
+            var connections = await db.List(who.Tenant, project, "connection");
             return Results.Ok(
                 new
                 {
                     enabled = cfg.GetValue<bool>("Orbit:EnableFileTransfers"),
                     direction = "Autodesk → RedEye",
-                    connections = (await db.List(who.Tenant, project, "connection"))
+                    connections = connections
                         .Where(r => new[] { "forma", "redeye" }.Contains(r.Data().S("provider")))
                         .Select(r => new
                         {
@@ -1039,6 +1040,13 @@ public sealed class TransferRoutes(
                             name = r.Data().S("name"),
                             source_id = r.Data()["source"].S("id"),
                             target_id = r.Data()["target"].S("id"),
+                            source_scope_matches = connections.Any(c =>
+                                c.Id == r.Data()["source"].S("id")
+                                && JsonNode.DeepEquals(
+                                    r.Data()["source"]?["scope"],
+                                    c.Data()["configuration"]
+                                )
+                            ),
                         }),
                     runs = (await db.List(who.Tenant, project, "transfer")).Take(50).Select(Public),
                 }
