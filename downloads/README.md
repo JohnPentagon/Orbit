@@ -1,17 +1,17 @@
-# Latest manual Azure UAT package: v0.22.1
+# Latest manual Azure UAT package: v0.22.2
 
-Download **[ORBIT-UAT-0.22.1-dotnet10-win-x86.zip](ORBIT-UAT-0.22.1-dotnet10-win-x86.zip)** using **Download raw file** or **View raw** while signed in. Repository-wide Code → Download ZIP is source code, not a deployment package.
+Download **[ORBIT-UAT-0.22.2-dotnet10-win-x86.zip](ORBIT-UAT-0.22.2-dotnet10-win-x86.zip)** using **Download raw file** while signed in. Repository-wide Code → Download ZIP contains source rather than the deployment package.
 
-Source `1771aba4cbd2ea42f588fd5b7a4eb65138ffce91`: self-contained ASP.NET Core 10, Windows x86. Exposes bounded, credential/URL-redacted RedEye JSON error detail, distinguishes prior-attempt blocks, and adds Open earlier blocking attempt. An owner can review a recorded HTTP 400 with no returned artefact ID, confirm absence in RedEye and recheck hashes before releasing only that owned receipt for a fresh preview. Resolution sends no upload. Other uncertain outcomes and returned artefact IDs cannot use this action. New attempts must reclaim receipts atomically under their own IDs.
+Source `a093ccfcad3d2a7d52cb27e64638c677e8ae35c7`. Self-contained ASP.NET Core 10, Windows x86.
 
-The owner confirmed DRAWING_NUM/TITLE alias routing was unticked. Re-enable it when using the supplied add-in convention, but also provide actual mapped or constant values. This does not independently establish the live HTTP 400 cause; the next validation detail is needed. No blind automatic retry or general unresolved-upload bypass is added.
+This release documents the official RedEye upload options and actual file route, brings recovery controls into the affected file's review panel, and uses readable upload field and phase labels. The current transport remains binary multipart upload through temporary App Service memory. No staging folder, storage service or new environment settings are needed. Signed-URL pull is a documented alternative, not enabled by this release.
 
-**109 native tests** and four browser workflows passed using simulated vendors. Live payload correction/upload acceptance remains pending.
+109 native tests and four browser workflows passed using simulated vendors. Live bucket metadata validity, permissions and end-to-end upload acceptance remain unverified. This release does not claim to resolve the previous HTTP 400. Unresolved receipts still require reconciliation before another upload.
 
-Deploy through Kudu, restart and confirm `/api/health` shows **0.22.1**. Retain all settings, transfer enablement, encryption key, data and key ring. Inspect A001/A002's existing attempts before copying again: reconcile any actual artefact/revision; only confirm absence when checked. Then correct routing, reload source files and create a new reviewed one-file preview.
+Deploy through Kudu, restart and confirm `/api/health` shows **0.22.2**. Preserve all environment settings, encryption key, persistent data and key ring. Existing transfer enablement remains required.
 
-[Transfer rejection and recovery instructions](../docs/FILE_TRANSFERS.md).
+[RedEye upload review](../docs/REDEYE_UPLOAD_REVIEW.md) · [Transfer testing and recovery](../docs/FILE_TRANSFERS.md).
 
-SHA-256: `f1f281b43f6b2bc176630248e08c3e64a31646d40b3f08930a8761a1069fc273`.
+SHA-256: `e88cece7d06cbe7cfea7be27b7c06c0af0401411983c6e89794bc042b720a55f`.
 
-Previous packages remain in Git history. This directory contains the current package.
+Previous packages remain in Git history.
