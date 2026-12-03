@@ -1,15 +1,13 @@
-# Latest manual Azure UAT package: v0.22.3
+# Latest manual Azure UAT package: v0.22.4
 
-Download **[ORBIT-UAT-0.22.3-dotnet10-win-x86.zip](ORBIT-UAT-0.22.3-dotnet10-win-x86.zip)** using **Download raw file** while signed in.
+Download **[ORBIT-UAT-0.22.4-dotnet10-win-x86.zip](ORBIT-UAT-0.22.4-dotnet10-win-x86.zip)** using **Download raw file** while signed in.
 
-Source `45be19e21ca144213445c0cecf2b17e753e453cf`. Self-contained .NET 10, Windows x86. Profiles for the same connection pair but a different saved source configuration are marked unavailable before preview. The backend retains exact scope checking and now separates source-scope, deleted-profile and connection-pair errors with actionable messages. No mapping is silently retargeted.
+Source `21d47c295c90becd035880d8b30f30c515a277bc`. Self-contained .NET 10, Windows x86. Upload errors now support detail/description, nested validation errors, arrays, JSON strings and plain-text responses with credential and URL redaction. Empty or unreadable responses report format and size; HTML is not displayed. The upload payload is unchanged; this release does not establish or fix the live HTTP 400 cause. Customer confirms title extensions are allowed.
 
-110 native tests and the browser renewal/routing/scope-selection workflow passed with simulated vendors. No live uploads were sent. Live bucket acceptance remains pending.
+117 native tests passed using simulated vendors. No live uploads were sent. Historical discarded response bodies cannot be recovered.
 
-Deploy via Kudu, restart, confirm `/api/health` shows 0.22.3 and refresh the browser. Preserve all environment settings, encryption key, persistent database and key ring. No settings or schema changes.
+Deploy via Kudu, restart, confirm `/api/health` shows 0.22.4 and refresh the browser. Preserve environment settings, encryption key, persistent data and key ring. No settings or schema changes.
 
-To proceed: save a mapping for the current connection scope in Mappings, or restore the original source configuration. For a manual one-file test select No mapped metadata and supply the bucket-required upload keys explicitly. Review the preview before copying.
+Reconcile the existing rejection in RedEye using the portal's review action. Then load a fresh approved one-file preview and confirm one copy to obtain the improved rejection detail or verified result. Do not repeatedly retry unchanged payloads. See [testing checklist](../docs/TESTER_CHECKLIST.md).
 
-[Testing checklist](../docs/TESTER_CHECKLIST.md) · [RedEye upload review](../docs/REDEYE_UPLOAD_REVIEW.md).
-
-SHA-256: `feadbbf33ce570d84655b9078e7f50af3ea6f4971a330f7f63811a4c068aa37b`.
+SHA-256: `59c6ddb6dc14dc7ec7b8eb1b4de52197cefdf82cb73c0ca3336737f8a46ac3d0`.
