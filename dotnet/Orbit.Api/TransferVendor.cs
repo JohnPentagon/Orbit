@@ -561,6 +561,14 @@ public sealed class TransferVendor(
                 409,
                 "File uploaded, but destination workflow differs from the reviewed selection. Inspect the bucket's WORKFLOW upload rule."
             );
+        if (
+            row.N("expected_workflow_id") > 0
+            && doc["workflow"].N("id") != row.N("expected_workflow_id")
+        )
+            throw new ApiException(
+                409,
+                "File uploaded, but the destination workflow ID differs from the bucket profile. Inspect the recorded artefact; do not upload again."
+            );
         foreach (var g in row["groups"]!.AsArray())
             if (!(doc["groups"] as JsonArray ?? new()).Any(v => v.N("id") == g!.GetValue<long>()))
                 throw new ApiException(

@@ -1,3 +1,17 @@
+## v0.23.0 — per-connection RedEye bucket rules
+
+- [ ] Select the intended destination connection in File transfers; configure and save its bucket profile using the supplied FlagFromMeridian template. Review its bucket label and fixed workflow ID 5333.
+- [ ] Confirm Create new is offered and Revise is absent. Preview must contain FlagFromMeridian=Information, TargetGroup, DRAWING_NUM and DRAWING_TITLE, with no legacy WORKFLOW/TARGET_GROUP automatically added.
+- [ ] Missing or wrong-case required inputs must block preview even with quality checks skipped. Resolve values through mappings or explicit single-file inputs, without duplicate routing keys.
+- [ ] Switch to another RedEye connection/project: the profile must not carry over. Configure its own keys/operations as needed.
+- [ ] Edit/save the profile after preparing a preview: the old copy must be rejected. Refresh/create a new preview. Change connection settings/credentials: review/save its profile again.
+- [ ] Confirm viewer cannot save or execute. Profile configuration and preview send no uploads.
+- [ ] Reconcile existing uncertain HTTP400 attempts before a new one-file live test. Profile edits must not silently release earlier reservations.
+- [ ] Copy an approved file once, then verify destination bytes, identity, group and workflow ID. A workflow mismatch must show review required; recheck must not upload again.
+- [ ] Check reload persistence and mobile layout. Verify an existing connection without a profile still supports its prior routing.
+
+Live test acceptance remains pending. See [bucket profile guide](REDEYE_BUCKET_PROFILES.md). The supplied Revise script has an overwritten action; it is not enabled by the preset. RedEye rules remain authoritative for create/revision outcomes.
+
 ## v0.22.4 — RedEye upload rejection diagnostics
 
 - [ ] Reconcile the existing HTTP 400 attempt in RedEye using its existing rejection-review action; confirm absence only after checking.

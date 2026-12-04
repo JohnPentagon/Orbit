@@ -1,3 +1,5 @@
+v0.23.0 adds per-connection bucket upload-rule profiles in File transfers. Use the supplied FlagFromMeridian template for the reviewed script. See [configuration and verification](REDEYE_BUCKET_PROFILES.md). Existing settings/data are retained; no new resources or migration.
+
 > v0.22.2: [RedEye upload/staging review](REDEYE_UPLOAD_REVIEW.md) verifies the documented transport and adds inline recovery controls. No staging folder or setting change is required; live bucket acceptance remains pending.
 
 > v0.22.1 surfaces RedEye validation errors and adds guarded prior-attempt/HTTP 400 recovery. See [file transfer instructions](FILE_TRANSFERS.md). No settings change is required; live acceptance remains pending.

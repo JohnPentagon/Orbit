@@ -94,6 +94,15 @@ public sealed class TransferRoutes(
                 409,
                 "Transfer preview expired. Use Reload files for fresh preview, review the current values and prepare a new preview. No upload was sent by this attempt."
             );
+        if (!verification)
+        {
+            var profile = await db.Find(who.Tenant, project, UploadRuleProfiles.Kind, b.Id);
+            if ((profile?.Version ?? 0) != p.N("upload_profile_version"))
+                throw new ApiException(
+                    409,
+                    "Bucket upload-rule profile changed. Prepare a fresh preview."
+                );
+        }
         if (!verification && p.S("mapping_id").Length > 0)
         {
             var m = await db.Find(who.Tenant, project, "mapping", p.S("mapping_id"));
@@ -228,6 +237,33 @@ public sealed class TransferRoutes(
             body.Required("source_id"),
             body.Required("target_id")
         );
+        var uploadProfile = await db.Find(who.Tenant, project, UploadRuleProfiles.Kind, b.Id);
+        var contract = uploadProfile?.Data();
+        if (
+            contract != null
+            && (
+                contract.S("connection_scope") != RedEyeRoutes.Digest(b.Data()["configuration"]!)
+                || contract.N("connection_generation") != b.Version
+            )
+        )
+            throw new ApiException(
+                409,
+                "The RedEye connection scope changed. Review and save its bucket upload-rule profile again."
+            );
+        var operation =
+            contract == null
+                ? null
+                : Array(contract["operations"])
+                    .FirstOrDefault(o => o.S("name") == body.S("operation"));
+        if (contract != null && operation == null)
+            throw new ApiException(
+                422,
+                "Select an operation supported by this bucket's upload-rule profile."
+            );
+        var numberKey = contract?.S("number_key") ?? "DRAWING_NUM";
+        var titleKey = contract?.S("title_key") ?? "DRAWING_TITLE";
+        var groupKey = contract?.S("group_key") ?? "TARGET_GROUP";
+        var workflowKey = contract?.S("workflow_key") ?? "WORKFLOW";
         var sourceGeneration = a.Version;
         var targetGeneration = b.Version;
         var sample = await db.Find(
@@ -317,11 +353,11 @@ public sealed class TransferRoutes(
                 var field = rule!.Required("source_field");
                 var value = AnalysisRoutes.Transform(fields[field], rule.S("transform", "copy"));
                 var key = MetadataName(rule!.Required("target_field"));
-                if (body.B("route_identity"))
+                if (contract != null || body.B("route_identity"))
                     key = key switch
                     {
-                        "number" => "DRAWING_NUM",
-                        "title" => "DRAWING_TITLE",
+                        "number" => numberKey,
+                        "title" => titleKey,
                         _ => key,
                     };
                 if (quality == "validate")
@@ -422,26 +458,59 @@ public sealed class TransferRoutes(
                 metadata[name] = value;
                 routingKeys.Add(name);
             }
-            if (body.B("route_group") && groups.Count > 0)
+            if (
+                (contract != null || body.B("route_group"))
+                && groups.Count > 0
+                && groupKey.Length > 0
+            )
                 Route(
-                    "TARGET_GROUP",
+                    groupKey,
                     Array(inventory["groups"])
                         .First(g => g.N("id") == groups[0]!.GetValue<long>())
                         .S("name")
                 );
-            var workflow = body.S("workflow").Trim();
+            var workflow = workflowKey.Length == 0 ? "" : body.S("workflow").Trim();
             if (workflow.Length > 0)
-                Route("WORKFLOW", workflow);
+                Route(workflowKey, workflow);
+            if (contract != null && contract.S("operation_key").Length > 0)
+                Route(contract.S("operation_key"), operation!.S("value"));
+            if (contract != null)
+            {
+                var required = Array(contract["required_keys"])
+                    .Select(k => k!.ToString())
+                    .Concat(new[] { numberKey, titleKey });
+                foreach (var key in required.Distinct())
+                {
+                    if (
+                        !metadata.TryGetPropertyValue(key, out var value)
+                        || value == null
+                        || value.ToString().Trim().Length == 0
+                        || (
+                            value is JsonArray list
+                            && (
+                                list.Count == 0
+                                || list.Any(v => v == null || v.ToString().Trim().Length == 0)
+                            )
+                        )
+                    )
+                        throw new ApiException(
+                            422,
+                            "Bucket upload-rule profile requires "
+                                + key
+                                + " for "
+                                + current.S("name")
+                                + ". Supply a mapping or explicit upload value; skipping quality checks does not bypass this requirement."
+                        );
+                }
+            }
             if (
                 metadata.Select(m => m.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count()
                 != metadata.Count
             )
                 throw new ApiException(422, "Upload metadata contains case-ambiguous keys.");
             var identity = new JsonObject();
-            if (body.B("route_identity"))
-                foreach (
-                    var pair in new[] { ("DRAWING_NUM", "number"), ("DRAWING_TITLE", "title") }
-                )
+            if (contract != null || body.B("route_identity"))
+                foreach (var pair in new[] { (numberKey, "number"), (titleKey, "title") })
                     if (metadata.TryGetPropertyValue(pair.Item1, out var value))
                     {
                         var scalar = value is JsonArray list && list.Count == 1 ? list[0] : value;
@@ -499,6 +568,7 @@ public sealed class TransferRoutes(
                     ["routing_keys"] = routingKeys,
                     ["identity"] = identity,
                     ["workflow"] = workflow,
+                    ["expected_workflow_id"] = contract?.N("expected_workflow_id") ?? 0,
                     ["group_labels"] = new JsonArray(
                         groups
                             .Select(g =>
@@ -527,10 +597,21 @@ public sealed class TransferRoutes(
                 != mapping.Version
         )
             throw new ApiException(409, "Mapping changed while preparing preview.");
+        if (
+            (await db.Find(who.Tenant, project, UploadRuleProfiles.Kind, b.Id))?.Version
+            != uploadProfile?.Version
+        )
+            throw new ApiException(
+                409,
+                "Bucket upload-rule profile changed while preparing preview."
+            );
         var plan = new JsonObject
         {
             ["source_id"] = a.Id,
             ["target_id"] = b.Id,
+            ["upload_profile_version"] = uploadProfile?.Version ?? 0,
+            ["upload_profile"] = contract?.DeepClone(),
+            ["operation"] = body.S("operation"),
             ["source_name"] = a.Data().S("name"),
             ["target_name"] = b.Data().S("name"),
             ["source_generation"] = a.Version,
@@ -541,7 +622,7 @@ public sealed class TransferRoutes(
             ["inventory_digest"] = RedEyeRoutes.Digest(inventory),
             ["quality_mode"] = quality,
             ["structure"] = structure,
-            ["workflow"] = body.S("workflow").Trim(),
+            ["workflow"] = workflowKey.Length == 0 ? "" : body.S("workflow").Trim(),
             ["route_group"] = body.B("route_group"),
             ["route_identity"] = body.B("route_identity"),
             ["conflict_policy"] = conflict,
@@ -1031,6 +1112,7 @@ public sealed class TransferRoutes(
                             id = r.Id,
                             name = r.Data().S("name"),
                             provider = r.Data().S("provider"),
+                            generation = r.Version,
                         }),
                     mappings = (await db.List(who.Tenant, project, "mapping"))
                         .Where(r => !r.Data().B("deleted"))
@@ -1048,6 +1130,9 @@ public sealed class TransferRoutes(
                                 )
                             ),
                         }),
+                    upload_profiles = (
+                        await db.List(who.Tenant, project, UploadRuleProfiles.Kind)
+                    ).Select(UploadRuleProfiles.Public),
                     runs = (await db.List(who.Tenant, project, "transfer")).Take(50).Select(Public),
                 }
             );

@@ -254,6 +254,7 @@ public sealed class TransferTransport : HttpMessageHandler
                         ?? "",
                     ["workflow"] = new JsonObject
                     {
+                        ["id"] = WrongWorkflow ? 9999 : 5333,
                         ["name"] = WrongWorkflow
                             ? "Other workflow"
                             : (Payload?["metadata"] as JsonArray ?? new())
@@ -497,6 +498,239 @@ public sealed class TransferTests
         var duplicate = await x.Ok(await x.Send(other));
         Assert.Equal("skipped", duplicate.S("status"));
         Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    static JsonObject BucketProfile(long version = 0) =>
+        new()
+        {
+            ["expected_version"] = version,
+            ["expected_connection_generation"] = 1,
+            ["name"] = "Information contract",
+            ["bucket_reference"] = "Approved test bucket",
+            ["reviewed"] = true,
+            ["number_key"] = "DRAWING_NUM",
+            ["title_key"] = "DRAWING_TITLE",
+            ["group_key"] = "TargetGroup",
+            ["workflow_key"] = "",
+            ["operation_key"] = "FlagFromMeridian",
+            ["required_keys"] = new JsonArray(
+                "DRAWING_NUM",
+                "DRAWING_TITLE",
+                "TargetGroup",
+                "FlagFromMeridian"
+            ),
+            ["operations"] = new JsonArray(
+                new JsonObject { ["name"] = "Create new", ["value"] = "Information" }
+            ),
+        };
+
+    static JsonObject ProfiledBody(TransferScenario x)
+    {
+        var body = x.Body();
+        body["quality_mode"] = "skip";
+        body["operation"] = "Create new";
+        body["group_id"] = 7;
+        body["workflow"] = "Ignored legacy workflow";
+        body["metadata"] = new JsonObject
+        {
+            ["DRAWING_NUM"] = "UAT-123",
+            ["DRAWING_TITLE"] = "Test plan",
+        };
+        return body;
+    }
+
+    [Fact]
+    public async Task Bucket_profile_routes_exact_keys_and_verifies_copy_without_legacy_workflow()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile()
+            )
+        );
+        var run = await x.Preview(ProfiledBody(x));
+        Assert.Equal("Create new", run.S("operation"));
+        var metadata = run["items"]![0]!["payload"]!["metadata"]!.AsArray();
+        Assert.Contains(metadata, m =>
+            m.S("name") == "FlagFromMeridian" && m!["value"]![0]!.ToString() == "Information"
+        );
+        Assert.Contains(metadata, m => m.S("name") == "TargetGroup");
+        Assert.DoesNotContain(metadata, m =>
+            m.S("name") is "TARGET_GROUP" or "WORKFLOW" or "Workflow"
+        );
+        Assert.Equal("", run["items"]![0].S("workflow"));
+        Assert.Equal("completed", (await x.Ok(await x.Send(run))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Fixed_bucket_workflow_is_verified_and_other_connection_keeps_its_own_profile()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var profile = BucketProfile();
+        profile["expected_workflow_id"] = 5333;
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(TransferScenario.Root + "/profiles/target", profile)
+        );
+        await x.Db(async db =>
+        {
+            var target = (
+                await db.Find(TransferScenario.Tenant, "uat-project", "connection", "target")
+            )!;
+            db.Add(
+                TransferScenario.Tenant,
+                "uat-project",
+                "connection",
+                "other-target",
+                target.Data()
+            );
+            await db.SaveChangesAsync();
+        });
+        var other = BucketProfile();
+        other["bucket_reference"] = "Different bucket";
+        other["group_key"] = "AnotherGroupKey";
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(TransferScenario.Root + "/profiles/other-target", other)
+        );
+        var context = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+        Assert.Equal(2, context!["upload_profiles"]!.AsArray().Count);
+        var run = await x.Preview(ProfiledBody(x));
+        x.Vendor.WrongWorkflow = true;
+        Assert.Equal("uploaded_needs_review", (await x.Ok(await x.Send(run))).S("status"));
+        x.Vendor.WrongWorkflow = false;
+        Assert.Equal("completed", (await x.Ok(await x.Send(run, recheck: true))).S("status"));
+        Assert.Equal(1, x.Vendor.Uploads);
+    }
+
+    [Theory]
+    [InlineData("missing-number")]
+    [InlineData("wrong-case")]
+    [InlineData("unsupported-operation")]
+    [InlineData("duplicate-routing")]
+    public async Task Bucket_required_contract_cannot_be_bypassed_by_skipped_quality(
+        string scenario
+    )
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile()
+            )
+        );
+        var body = ProfiledBody(x);
+        if (scenario == "missing-number")
+            body["metadata"]!.AsObject().Remove("DRAWING_NUM");
+        if (scenario == "wrong-case")
+        {
+            body["metadata"]!.AsObject().Remove("DRAWING_NUM");
+            body["metadata"]!["drawing_num"] = "UAT-123";
+        }
+        if (scenario == "unsupported-operation")
+            body["operation"] = "Revise";
+        if (scenario == "duplicate-routing")
+            body["metadata"]!["FlagFromMeridian"] = "Revise";
+        var response = await x.Client.PostAsJsonAsync(TransferScenario.Root + "/preview", body);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Bucket_profile_edits_invalidate_copy_previews_and_require_current_version()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        var first = await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile()
+            )
+        );
+        var run = await x.Preview(ProfiledBody(x));
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (
+                await x.Client.PostAsJsonAsync(
+                    TransferScenario.Root + "/profiles/target",
+                    BucketProfile()
+                )
+            ).StatusCode
+        );
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile(first.N("version"))
+            )
+        );
+        Assert.Equal(HttpStatusCode.Conflict, (await x.Send(run)).StatusCode);
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Bucket_profiles_are_project_scoped_and_viewers_cannot_save()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        using var viewer = await User(x, "viewer");
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (
+                await viewer.PostAsJsonAsync(
+                    TransferScenario.Root + "/profiles/target",
+                    BucketProfile()
+                )
+            ).StatusCode
+        );
+        Assert.False(
+            (
+                await x.Client.PostAsJsonAsync(
+                    "/api/projects/other/transfers/profiles/target",
+                    BucketProfile()
+                )
+            ).IsSuccessStatusCode
+        );
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile()
+            )
+        );
+        var context = await x.Client.GetFromJsonAsync<JsonObject>(TransferScenario.Root);
+        Assert.Single(context!["upload_profiles"]!.AsArray());
+        Assert.Equal(0, x.Vendor.Uploads);
+    }
+
+    [Fact]
+    public async Task Changed_bucket_scope_requires_profile_review_again()
+    {
+        await using var x = new TransferScenario();
+        await x.Initialise();
+        await x.Ok(
+            await x.Client.PostAsJsonAsync(
+                TransferScenario.Root + "/profiles/target",
+                BucketProfile()
+            )
+        );
+        await x.Db(async db =>
+        {
+            var c = (
+                await db.Find(TransferScenario.Tenant, "uat-project", "connection", "target")
+            )!;
+            var d = c.Data();
+            d["configuration"]!["evidence_note"] = "Changed bucket scope";
+            db.Change(c, d);
+            await db.SaveChangesAsync();
+        });
+        var response = await x.Client.PostAsJsonAsync(
+            TransferScenario.Root + "/preview",
+            ProfiledBody(x)
+        );
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(0, x.Vendor.Uploads);
     }
 
     [Fact]
